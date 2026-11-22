@@ -69,7 +69,9 @@ class CampaignService:
         except ValidationError as exc:
             raise CampaignValidationError("Dados da campanha invalidos") from exc
 
-        with self.database.transaction_scope() as session:
+        with self.database.transaction_scope(
+            immediate=self.max_campaigns_total is not None
+        ) as session:
             owner = session.get(User, owner_user_id)
             if owner is None or not owner.is_active:
                 raise CampaignOwnerError("Owner inexistente ou inativo")

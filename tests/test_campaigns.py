@@ -1,7 +1,10 @@
 """Testes da estrutura fundamental de campanhas."""
 
 import sqlite3
+from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from threading import Event, local
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
@@ -11,10 +14,11 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
 
 from app.core.auth_engine.auth_service import AuthService
+from app.core.campaign_engine.campaign_repository import CampaignRepository
 from app.core.campaign_engine.campaign_schemas import CampaignCreate, CampaignUpdate
 from app.core.campaign_engine.campaign_service import (
     CampaignForbiddenError,
@@ -272,6 +276,116 @@ def test_campaign_limit_is_global_and_optional(database, owner):
     CampaignService(database).create(second_owner.id, campaign_data(name="Sem limite"))
 
 
+def test_campaign_limit_is_enforced_during_concurrent_creations(
+    monkeypatch,
+    database,
+    owner,
+):
+    limited = CampaignService(database, max_campaigns_total=1)
+    worker_state = local()
+    first_begin_acquired = Event()
+    first_count_paused = Event()
+    continue_first_count = Event()
+    second_begin_attempted = Event()
+    second_begin_acquired = Event()
+    first_creation_finished = Event()
+    second_count_after_first = Event()
+    original_count_all = CampaignRepository.count_all
+    original_transaction_scope = database.transaction_scope
+
+    def observe_begin_attempt(
+        connection,
+        cursor,
+        statement,
+        parameters,
+        context,
+        executemany,
+    ):
+        del connection, cursor, parameters, context, executemany
+        if (
+            statement.strip().upper() == "BEGIN IMMEDIATE"
+            and getattr(worker_state, "name", None) == "Segunda"
+        ):
+            second_begin_attempted.set()
+
+    def observe_begin_acquired(
+        connection,
+        cursor,
+        statement,
+        parameters,
+        context,
+        executemany,
+    ):
+        del connection, cursor, parameters, context, executemany
+        if statement.strip().upper() != "BEGIN IMMEDIATE":
+            return
+        worker_name = getattr(worker_state, "name", None)
+        if worker_name == "Primeira":
+            first_begin_acquired.set()
+        elif worker_name == "Segunda":
+            second_begin_acquired.set()
+
+    def synchronized_count_all(repository):
+        worker_name = worker_state.name
+        if worker_name == "Primeira":
+            assert first_begin_acquired.is_set()
+            first_count_paused.set()
+            assert continue_first_count.wait(timeout=10)
+        elif worker_name == "Segunda":
+            assert second_begin_acquired.is_set()
+            assert first_creation_finished.wait(timeout=10)
+            second_count_after_first.set()
+        return original_count_all(repository)
+
+    @contextmanager
+    def observed_transaction_scope(*, immediate=False):
+        worker_name = worker_state.name
+        try:
+            with original_transaction_scope(immediate=immediate) as session:
+                yield session
+        finally:
+            if worker_name == "Primeira":
+                first_creation_finished.set()
+
+    monkeypatch.setattr(CampaignRepository, "count_all", synchronized_count_all)
+    monkeypatch.setattr(database, "transaction_scope", observed_transaction_scope)
+    event.listen(database.engine, "before_cursor_execute", observe_begin_attempt)
+    event.listen(database.engine, "after_cursor_execute", observe_begin_acquired)
+
+    def create(name):
+        worker_state.name = name
+        try:
+            limited.create(owner.id, campaign_data(name=name))
+        except CampaignLimitReachedError:
+            return "limit_reached"
+        finally:
+            if name == "Primeira":
+                first_creation_finished.set()
+        return "created"
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(create, "Primeira")
+            assert first_count_paused.wait(timeout=10)
+            second = executor.submit(create, "Segunda")
+            try:
+                assert second_begin_attempted.wait(timeout=10)
+                assert not first_creation_finished.is_set()
+            finally:
+                continue_first_count.set()
+            results = [first.result(timeout=10), second.result(timeout=10)]
+    finally:
+        event.remove(database.engine, "before_cursor_execute", observe_begin_attempt)
+        event.remove(database.engine, "after_cursor_execute", observe_begin_acquired)
+
+    assert first_begin_acquired.is_set()
+    assert second_begin_acquired.is_set()
+    assert first_creation_finished.is_set()
+    assert second_count_after_first.is_set()
+    assert sorted(results) == ["created", "limit_reached"]
+    assert len(limited.list_owned(owner.id)) == 1
+
+
 def test_http_campaign_creation_requires_authentication_and_csrf(
     monkeypatch,
     database,
@@ -316,6 +430,18 @@ def test_http_campaign_creation_requires_authentication_and_csrf(
         )
         assert missing_csrf.status_code == 403
 
+        untrusted_origin = client.post(
+            "/api/campaigns",
+            headers={
+                "Origin": "https://attacker.example",
+                "X-CSRF-Token": csrf,
+            },
+            json=campaign_data(),
+        )
+        assert untrusted_origin.status_code == 403
+        with database.session_scope() as session:
+            assert session.query(Campaign).count() == 0
+
         spoofed_owner = client.post(
             "/api/campaigns",
             headers={
@@ -337,6 +463,31 @@ def test_http_campaign_creation_requires_authentication_and_csrf(
         assert created.status_code == 201
         assert created.json()["owner_user_id"] == str(owner.id)
         assert created.json()["status"] == "PREPARATION"
+        campaign_id = created.json()["id"]
+
+        untrusted_update = client.patch(
+            f"/api/campaigns/{campaign_id}",
+            headers={
+                "Origin": "https://attacker.example",
+                "X-CSRF-Token": csrf,
+            },
+            json={"name": "Alterada"},
+        )
+        assert untrusted_update.status_code == 403
+
+        untrusted_transition = client.post(
+            f"/api/campaigns/{campaign_id}/start",
+            headers={
+                "Origin": "https://attacker.example",
+                "X-CSRF-Token": csrf,
+            },
+        )
+        assert untrusted_transition.status_code == 403
+
+        unchanged = client.get(f"/api/campaigns/{campaign_id}")
+        assert unchanged.status_code == 200
+        assert unchanged.json()["name"] == "A Jornada"
+        assert unchanged.json()["status"] == "PREPARATION"
 
 
 def test_campaign_api_has_no_delete_or_anonymous_write_routes():
@@ -452,6 +603,24 @@ def test_configuration_accepts_optional_global_campaign_limit():
     assert Settings(campaign_max_total=3).campaign_max_total == 3
     with pytest.raises(ValidationError):
         Settings(campaign_max_total=0)
+
+
+def test_campaign_limit_requires_sqlite_database():
+    from app.config import Settings
+
+    assert Settings(
+        database_url="sqlite:///:memory:",
+        campaign_max_total=1,
+    ).campaign_max_total == 1
+    assert Settings(
+        database_url="postgresql://localhost/mestre",
+        campaign_max_total=None,
+    ).campaign_max_total is None
+    with pytest.raises(ValidationError, match="campaign_max_total exige SQLite"):
+        Settings(
+            database_url="postgresql://localhost/mestre",
+            campaign_max_total=1,
+        )
 
 
 def test_update_rejects_empty_payload():
