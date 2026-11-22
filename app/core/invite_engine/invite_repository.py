@@ -1,5 +1,7 @@
 """Operacoes SQLAlchemy para convites."""
 
+from __future__ import annotations
+
 from datetime import datetime
 from uuid import UUID
 
@@ -33,6 +35,14 @@ class InviteRepository:
             .order_by(UserInvite.created_at.desc(), UserInvite.id)
             .offset(offset)
             .limit(limit)
+        )
+        return list(self.session.scalars(statement))
+
+    def list_for_campaign(self, campaign_id: UUID) -> list[UserInvite]:
+        statement = (
+            select(UserInvite)
+            .where(UserInvite.campaign_id == campaign_id)
+            .order_by(UserInvite.created_at.desc(), UserInvite.id)
         )
         return list(self.session.scalars(statement))
 

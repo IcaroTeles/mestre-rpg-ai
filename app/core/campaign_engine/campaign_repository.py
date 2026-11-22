@@ -2,10 +2,14 @@
 
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.core.database_models import Campaign, CampaignAuditEvent
+from app.core.database_models import (
+    Campaign,
+    CampaignAuditEvent,
+    CampaignParticipant,
+)
 
 
 class CampaignRepository:
@@ -28,6 +32,33 @@ class CampaignRepository:
             .order_by(Campaign.created_at.desc(), Campaign.id)
         )
         return list(self.session.scalars(statement))
+
+    def list_accessible(self, user_id: UUID) -> list[Campaign]:
+        participant_campaigns = select(CampaignParticipant.campaign_id).where(
+            CampaignParticipant.user_id == user_id,
+            CampaignParticipant.is_active.is_(True),
+        )
+        statement = (
+            select(Campaign)
+            .where(
+                or_(
+                    Campaign.owner_user_id == user_id,
+                    Campaign.id.in_(participant_campaigns),
+                )
+            )
+            .order_by(Campaign.created_at.desc(), Campaign.id)
+        )
+        return list(self.session.scalars(statement))
+
+    def is_active_participant(self, campaign_id: UUID, user_id: UUID) -> bool:
+        participant_id = self.session.scalar(
+            select(CampaignParticipant.id).where(
+                CampaignParticipant.campaign_id == campaign_id,
+                CampaignParticipant.user_id == user_id,
+                CampaignParticipant.is_active.is_(True),
+            )
+        )
+        return participant_id is not None
 
     def count_all(self) -> int:
         return int(self.session.scalar(select(func.count()).select_from(Campaign)) or 0)

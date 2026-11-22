@@ -90,3 +90,13 @@ A aplicacao utiliza FastAPI com lifespan, configuracao centralizada, cliente Oll
 - O limite tecnico total opcional e configuravel por `CAMPAIGN_MAX_TOTAL`; sem configuracao nao ha limite numerico. Nao foi criado painel, papel ou endpoint ADM nesta microetapa.
 - `UserInvite.campaign_id` permanece opcional sem chave estrangeira, preservando convites antigos e adiando a associacao referencial para a microetapa de participantes.
 - A API adiciona rotas autenticadas de criacao, consulta, edicao, transicao e consulta de auditoria. Nao adiciona participantes, sessoes, personagens, integracao narrativa ou exclusao de campanhas.
+
+## Microetapa 2.5.2 - Participantes e convites de campanha
+
+- `CampaignParticipant` representa somente a participacao ativa como Player; nao armazena Owner ou GM como papeis permanentes.
+- Novos convites de campanha sao vinculados a uma campanha existente, finalidade `player`, uso unico e validade configuravel (48 horas por padrao). Convites antigos sem campanha continuam validos para compatibilidade.
+- Somente o Owner pode criar/revogar convites ou remover Players. Players ativos e Owners podem ler apenas dados basicos da campanha e a lista de participantes; somente o Owner pode ler convites e auditoria.
+- A aceitacao cria ou vincula o Player e consome o convite na mesma transacao. A vaga e revalidada sob `BEGIN IMMEDIATE` no SQLite e bloqueio da campanha nos demais dialetos; o limite e de quatro Players ativos.
+- Somente `PREPARATION` e `ACTIVE` aceitam novos Players. `PAUSED` e `ENDED` rejeitam o aceite. Criar convites nao depende do estado.
+- A criacao, aceitacao, revogacao, remocao e saida voluntaria sao registradas em `campaign_audit_events`.
+- O Owner nao entra como Player nesta etapa. Designacao de GM por sessao e transferencia de Owner permanecem adiadas; convites nunca atribuem esses papeis.

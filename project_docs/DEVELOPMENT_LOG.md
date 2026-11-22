@@ -365,3 +365,26 @@
 - A reabertura foi implementada explicitamente como `ENDED` -> `PREPARATION`, conforme a regra de reabertura pelo Owner, e gera evento `reopened`.
 - O limite global configuravel e opcional e nao introduz quota por usuario. A configuracao administrativa em interface segue fora do escopo.
 - Participantes, sessoes, personagens, permissao administrativa, IA narrativa, exclusao fisica e rate limiting persistente nao foram implementados.
+
+## Microetapa 2.5.2 - Participantes e convites de campanha
+
+- **Data:** 2026-11-22
+- **Branch:** `microetapa-2.5.2`
+- **Status:** IMPLEMENTACAO CONCLUIDA; AGUARDA NOVA AUDITORIA
+
+### Implementacao
+
+- Adicionado `CampaignParticipant`, com vinculo unico por campanha/usuario, estado ativo e timestamps de ingresso/saida. O modelo nao atribui papeis permanentes de Owner ou GM.
+- Adicionadas rotas para Owner criar/listar/revogar convites, listar/remover Players e para Player sair voluntariamente. Players ativos tambem podem consultar apenas as campanhas de que participam e os dados basicos dessas campanhas.
+- O aceite de convite por conta nova cria a participacao; um aceite autenticado permite a usuarios existentes entrar em outra campanha. Ambos vinculam o Player e consomem o convite na mesma transacao.
+- O limite de quatro Players e revalidado atomicamente com `BEGIN IMMEDIATE` no SQLite e bloqueio da linha da campanha nos demais dialetos.
+- Somente `PREPARATION` e `ACTIVE` aceitam novos Players. A criacao de convite nao e bloqueada por estado.
+- A auditoria registra criacao, aceite, revogacao, remocao e saida voluntaria. Convites listados incluem apenas estado e metadados; o token e retornado somente na criacao.
+- A nova migracao `7c2d1f6a930b` cria a tabela de participantes e adiciona FK/index para `user_invites.campaign_id`, mantendo nullable para convites legados.
+- GM por sessao e transferencia de Owner foram explicitamente adiados; nao ha endpoints ou privilegios de GM nesta etapa.
+
+### Validacao
+
+- Testes focalizados de participantes, campanhas e convites: 50 aprovados, 0 reprovados.
+- A suite exibiu avisos existentes de deprecacao do `starlette.testclient`/`httpx` e de reflexao de indices de expressao SQLite; nao houve falha associada.
+- Diagnosticos do editor: nenhum erro nos arquivos Python alterados.

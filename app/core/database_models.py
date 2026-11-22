@@ -15,6 +15,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     func,
     text,
     true,
@@ -135,7 +136,10 @@ class UserInvite(Base):
         nullable=True,
     )
     purpose: Mapped[str] = mapped_column(String(32), nullable=False, default="player")
-    campaign_id: Mapped[UUID | None] = mapped_column(nullable=True)
+    campaign_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("campaigns.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
 
     __table_args__ = (
         Index("uq_user_invites_token_hash", token_hash, unique=True),
@@ -229,6 +233,52 @@ class Campaign(Base):
         ),
         Index("ix_campaigns_owner_user_id", owner_user_id),
         Index("ix_campaigns_status", status),
+    )
+
+
+class CampaignParticipant(Base):
+    """Vinculo ativo de um usuario como Player em uma campanha."""
+
+    __tablename__ = "campaign_participants"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    campaign_id: Mapped[UUID] = mapped_column(
+        ForeignKey("campaigns.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default=true(),
+    )
+    joined_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "campaign_id",
+            "user_id",
+            name="uq_campaign_participants_campaign_user",
+        ),
+        Index(
+            "ix_campaign_participants_campaign_active",
+            campaign_id,
+            is_active,
+        ),
+        Index("ix_campaign_participants_user_id", user_id),
     )
 
 

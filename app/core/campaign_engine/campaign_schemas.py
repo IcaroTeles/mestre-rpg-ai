@@ -124,3 +124,10 @@ class CampaignAuditOutput(BaseModel):
     action: str
     details: dict
     created_at: datetime
+
+
+class CampaignParticipantOutput(BaseModel):
+    user_id: UUID
+    username: str
+    display_name: str
+    joined_at: datetime

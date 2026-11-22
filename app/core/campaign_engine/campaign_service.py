@@ -6,17 +6,24 @@ from enum import StrEnum
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
+from sqlalchemy import select
 
 from app.core.campaign_engine.campaign_repository import CampaignRepository
 from app.core.campaign_engine.campaign_schemas import (
     CampaignAuditOutput,
     CampaignCreate,
     CampaignOutput,
+    CampaignParticipantOutput,
     CampaignUpdate,
 )
 from app.core.campaign_engine.campaign_types import CampaignStatus
 from app.core.database import DatabaseManager
-from app.core.database_models import Campaign, CampaignAuditEvent, User
+from app.core.database_models import (
+    Campaign,
+    CampaignAuditEvent,
+    CampaignParticipant,
+    User,
+)
 
 
 logger = logging.getLogger("mestre_rpg")
@@ -48,6 +55,10 @@ class CampaignOwnerError(CampaignError):
 
 class CampaignLimitReachedError(CampaignError):
     """Limite tecnico global de campanhas alcancado."""
+
+
+class CampaignParticipantNotFoundError(CampaignError):
+    """Participante inexistente ou inativo."""
 
 
 class CampaignService:
@@ -129,15 +140,148 @@ class CampaignService:
             campaigns = CampaignRepository(session).list_by_owner(actor_user_id)
             return [CampaignOutput.model_validate(campaign) for campaign in campaigns]
 
+    def list_accessible(self, actor_user_id: UUID) -> list[CampaignOutput]:
+        with self.database.session_scope() as session:
+            campaigns = CampaignRepository(session).list_accessible(actor_user_id)
+            return [CampaignOutput.model_validate(campaign) for campaign in campaigns]
+
     def get(self, actor_user_id: UUID, campaign_id: UUID) -> CampaignOutput:
         with self.database.session_scope() as session:
             repository = CampaignRepository(session)
-            campaign = self._require_owner(
+            campaign = self._require_access(
                 repository.get_by_id(campaign_id),
                 actor_user_id,
-                "consult",
+                repository,
             )
             return CampaignOutput.model_validate(campaign)
+
+    def list_participants(
+        self,
+        actor_user_id: UUID,
+        campaign_id: UUID,
+    ) -> list[CampaignParticipantOutput]:
+        with self.database.session_scope() as session:
+            repository = CampaignRepository(session)
+            campaign = self._require_access(
+                repository.get_by_id(campaign_id),
+                actor_user_id,
+                repository,
+            )
+            rows = session.execute(
+                select(User, CampaignParticipant.joined_at)
+                .join(
+                    CampaignParticipant,
+                    CampaignParticipant.user_id == User.id,
+                )
+                .where(
+                    CampaignParticipant.campaign_id == campaign.id,
+                    CampaignParticipant.is_active.is_(True),
+                )
+                .order_by(CampaignParticipant.joined_at, User.id)
+            )
+            return [
+                CampaignParticipantOutput(
+                    user_id=user.id,
+                    username=user.username,
+                    display_name=user.display_name,
+                    joined_at=joined_at,
+                )
+                for user, joined_at in rows
+            ]
+
+    def remove_participant(
+        self,
+        actor_user_id: UUID,
+        campaign_id: UUID,
+        participant_user_id: UUID,
+    ) -> None:
+        now = datetime.now(timezone.utc)
+        with self.database.transaction_scope(
+            immediate=self.database.engine.dialect.name == "sqlite"
+        ) as session:
+            campaign = session.scalar(
+                select(Campaign)
+                .where(Campaign.id == campaign_id)
+                .with_for_update()
+            )
+            campaign = self._require_owner(
+                campaign,
+                actor_user_id,
+                "remove participant",
+            )
+            if participant_user_id == campaign.owner_user_id:
+                raise CampaignForbiddenError("O Owner nao pode ser removido")
+
+            participant = session.scalar(
+                select(CampaignParticipant)
+                .where(
+                    CampaignParticipant.campaign_id == campaign_id,
+                    CampaignParticipant.user_id == participant_user_id,
+                    CampaignParticipant.is_active.is_(True),
+                )
+                .with_for_update()
+            )
+            if participant is None:
+                raise CampaignParticipantNotFoundError(
+                    "Participante inexistente ou inativo"
+                )
+            participant.is_active = False
+            participant.ended_at = now
+            session.add(
+                CampaignAuditEvent(
+                    id=uuid4(),
+                    campaign_id=campaign_id,
+                    actor_user_id=actor_user_id,
+                    action="participant_removed",
+                    details={"participant_user_id": str(participant_user_id)},
+                )
+            )
+            session.flush()
+
+    def leave_campaign(
+        self,
+        actor_user_id: UUID,
+        campaign_id: UUID,
+    ) -> None:
+        now = datetime.now(timezone.utc)
+        with self.database.transaction_scope(
+            immediate=self.database.engine.dialect.name == "sqlite"
+        ) as session:
+            campaign = session.scalar(
+                select(Campaign)
+                .where(Campaign.id == campaign_id)
+                .with_for_update()
+            )
+            if campaign is None:
+                raise CampaignNotFoundError("Campanha inexistente")
+            if campaign.owner_user_id == actor_user_id:
+                raise CampaignForbiddenError(
+                    "O Owner nao participa como Player nesta etapa"
+                )
+
+            participant = session.scalar(
+                select(CampaignParticipant)
+                .where(
+                    CampaignParticipant.campaign_id == campaign_id,
+                    CampaignParticipant.user_id == actor_user_id,
+                    CampaignParticipant.is_active.is_(True),
+                )
+                .with_for_update()
+            )
+            if participant is None:
+                raise CampaignForbiddenError("Operacao nao autorizada")
+            participant.is_active = False
+            participant.ended_at = now
+            session.add(
+                CampaignAuditEvent(
+                    id=uuid4(),
+                    campaign_id=campaign_id,
+                    actor_user_id=actor_user_id,
+                    action="participant_left",
+                    details={"participant_user_id": str(actor_user_id)},
+                )
+            )
+            session.flush()
 
     def update(
         self,
@@ -290,6 +434,26 @@ class CampaignService:
                 operation,
             )
             raise CampaignForbiddenError("Somente o Owner pode realizar esta operacao")
+        return campaign
+
+    @staticmethod
+    def _require_access(
+        campaign: Campaign | None,
+        actor_user_id: UUID,
+        repository: CampaignRepository,
+    ) -> Campaign:
+        if campaign is None:
+            raise CampaignNotFoundError("Campanha inexistente")
+        if (
+            campaign.owner_user_id != actor_user_id
+            and not repository.is_active_participant(campaign.id, actor_user_id)
+        ):
+            logger.warning(
+                "Operacao de campanha nao autorizada: campaign_id=%s actor_user_id=%s operation=consult",
+                campaign.id,
+                actor_user_id,
+            )
+            raise CampaignForbiddenError("Operacao nao autorizada")
         return campaign
 
     @staticmethod
