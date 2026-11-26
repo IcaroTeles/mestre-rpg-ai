@@ -1,0 +1,1 @@
+"""Autorizacao centralizada do backend."""

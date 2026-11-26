@@ -11,7 +11,6 @@ from sqlalchemy import func, select
 
 from app.core.auth_engine.auth_service import AuthService
 from app.core.campaign_engine.campaign_service import (
-    CampaignForbiddenError,
     CampaignService,
 )
 from app.core.campaign_engine.campaign_types import (
@@ -351,12 +350,21 @@ def test_campaign_reads_and_invite_management_are_isolated_by_membership(
     campaign = create_campaign(database, owner)
     player = create_user(database, "player")
     outsider = create_user(database, "outsider")
+    admin = create_user(database, "admin")
+    other_owner = create_user(database, "otherowner")
+    other_campaign = create_campaign(database, other_owner)
     auth = AuthService(database)
-    for user in (owner, player, outsider):
+    for user in (owner, player, outsider, admin, other_owner):
         auth.set_password(user.id, "SenhaSegura123")
+    with database.transaction_scope() as session:
+        session.get(User, admin.id).is_admin = True
 
     with TestClient(app) as client:
         owner_headers = login(client, "owner")
+        assert client.get(
+            f"/api/campaigns/{other_campaign.id}",
+            headers=owner_headers,
+        ).status_code == 403
         no_csrf = client.post(
             f"/api/campaigns/{campaign.id}/invites",
             headers={"Origin": ORIGIN},
@@ -374,6 +382,23 @@ def test_campaign_reads_and_invite_management_are_isolated_by_membership(
                 )
             ) == 0
 
+        admin_headers = login(client, "admin")
+        assert client.get(
+            f"/api/campaigns/{campaign.id}",
+            headers=admin_headers,
+        ).status_code == 403
+        assert client.post(
+            f"/api/campaigns/{campaign.id}/invites",
+            headers=admin_headers,
+        ).status_code == 403
+        with database.session_scope() as session:
+            assert session.scalar(
+                select(func.count()).select_from(UserInvite).where(
+                    UserInvite.campaign_id == campaign.id
+                )
+            ) == 0
+
+        owner_headers = login(client, "owner")
         created = client.post(
             f"/api/campaigns/{campaign.id}/invites",
             headers=owner_headers,
@@ -390,23 +415,74 @@ def test_campaign_reads_and_invite_management_are_isolated_by_membership(
         assert accepted.status_code == 200
         assert accepted.json()["user_id"] == str(player.id)
 
-        campaign_read = client.get(f"/api/campaigns/{campaign.id}")
-        members_read = client.get(f"/api/campaigns/{campaign.id}/participants")
+        player_headers = login(client, "player")
+        assert client.get(
+            f"/api/campaigns/{other_campaign.id}",
+            headers=player_headers,
+        ).status_code == 403
+        assert client.post(
+            f"/api/campaigns/{campaign.id}/start",
+            headers=player_headers,
+        ).status_code == 403
+        assert client.get(
+            f"/api/campaigns/{campaign.id}/audit",
+            headers=player_headers,
+        ).status_code == 403
+
+        owner_headers = login(client, "owner")
+        started = client.post(
+            f"/api/campaigns/{campaign.id}/start",
+            headers=owner_headers,
+        )
+        assert started.status_code == 200
+        assert client.delete(
+            f"/api/campaigns/{campaign.id}/participants/me",
+            headers=owner_headers,
+        ).status_code == 403
+
+        player_headers = login(client, "player")
+        campaign_read = client.get(
+            f"/api/campaigns/{campaign.id}",
+            headers=player_headers,
+        )
+        members_read = client.get(
+            f"/api/campaigns/{campaign.id}/participants",
+            headers=player_headers,
+        )
         assert campaign_read.status_code == 200
         assert [member["user_id"] for member in members_read.json()] == [
             str(player.id)
         ]
-        assert client.get(f"/api/campaigns/{campaign.id}/invites").status_code == 403
+        assert client.get(
+            f"/api/campaigns/{campaign.id}/invites",
+            headers=player_headers,
+        ).status_code == 403
 
-        login(client, "outsider")
-        assert client.get(f"/api/campaigns/{campaign.id}").status_code == 403
+        outsider_headers = login(client, "outsider")
+        assert client.get(
+            f"/api/campaigns/{campaign.id}",
+            headers=outsider_headers,
+        ).status_code == 403
         assert (
-            client.get(f"/api/campaigns/{campaign.id}/participants").status_code
-            == 403
+            client.get(
+                f"/api/campaigns/{campaign.id}/participants",
+                headers=outsider_headers,
+            ).status_code == 403
         )
-        assert client.get(f"/api/campaigns/{campaign.id}/invites").status_code == 403
+        assert client.get(
+            f"/api/campaigns/{campaign.id}/invites",
+            headers=outsider_headers,
+        ).status_code == 403
+        assert client.post(
+            f"/api/campaigns/{campaign.id}/invites",
+            headers=outsider_headers,
+        ).status_code == 403
 
         owner_headers = login(client, "owner")
+        assert client.get(
+            f"/api/campaigns/{campaign.id}/audit",
+            headers=owner_headers,
+        ).status_code == 200
         invite_list = client.get(
             f"/api/campaigns/{campaign.id}/invites",
             headers=owner_headers,
@@ -451,9 +527,11 @@ def test_campaign_reads_and_invite_management_are_isolated_by_membership(
     }.issubset(actions)
 
 
-def test_player_can_leave_and_campaign_access_is_removed(database, owner):
+def test_player_can_leave_and_campaign_access_is_removed(app_database, owner):
+    database = app_database
     campaign = create_campaign(database, owner)
     player = create_user(database, "leaver")
+    AuthService(database).set_password(player.id, "SenhaSegura123")
     invites = InviteService(database)
     created = invites.create_campaign_invite(campaign.id, owner.id)
     invites.accept_campaign_invite_for_user(
@@ -461,12 +539,22 @@ def test_player_can_leave_and_campaign_access_is_removed(database, owner):
         player.id,
         AcceptCampaignInviteToken(token=created.token),
     )
-    service = CampaignService(database)
 
-    assert service.get(player.id, campaign.id).id == campaign.id
-    service.leave_campaign(player.id, campaign.id)
-    with pytest.raises(CampaignForbiddenError):
-        service.get(player.id, campaign.id)
+    with TestClient(app) as client:
+        player_headers = login(client, "leaver")
+        assert client.get(
+            f"/api/campaigns/{campaign.id}",
+            headers=player_headers,
+        ).status_code == 200
+        left = client.delete(
+            f"/api/campaigns/{campaign.id}/participants/me",
+            headers=player_headers,
+        )
+        assert left.status_code == 204
+        assert client.get(
+            f"/api/campaigns/{campaign.id}",
+            headers=player_headers,
+        ).status_code == 403
 
     with database.session_scope() as session:
         participant = session.scalar(

@@ -388,3 +388,24 @@
 - Testes focalizados de participantes, campanhas e convites: 50 aprovados, 0 reprovados.
 - A suite exibiu avisos existentes de deprecacao do `starlette.testclient`/`httpx` e de reflexao de indices de expressao SQLite; nao houve falha associada.
 - Diagnosticos do editor: nenhum erro nos arquivos Python alterados.
+
+## Microetapa 2.5.3 - Fundacao central de autorizacao
+
+- **Data:** 2026-11-22
+- **Branch:** `microetapa-2.5.3`
+- **Status:** IMPLEMENTACAO CONCLUIDA; AGUARDA NOVA AUDITORIA
+
+### Implementacao
+
+- Criado `authorization_engine` com contexto imutavel de autorizacao, resolucao de identidade/papeis no banco e dependencias FastAPI para Owner/Player ou ADM.
+- `User.is_admin` e persistido e false por padrao; nenhuma rota de concessao administrativa foi criada.
+- Owner vem de `Campaign.owner_user_id`; Player exige `CampaignParticipant.is_active`; ADM e avaliado independentemente e nao concede acesso a campanha implicitamente.
+- Os guards dependem da identidade carregada pela sessao autenticada, ignoram papeis/IDs enviados pelo cliente e rejeitam configuracao sem papeis permitidos.
+- Nenhuma rota existente foi migrada; GM, WebSocket e ferramentas de IA permanecem fora do escopo.
+- Nova migracao `a4c921f07b31` adiciona a flag ADM sem promover contas existentes.
+
+### Validacao
+
+- Testes focalizados de autorizacao, autenticacao, usuarios e participantes: 71 aprovados, 0 reprovados.
+- O teste de migracao confirma que contas existentes recebem `is_admin=false` e que o downgrade remove a coluna.
+- Avisos de deprecacao do `starlette.testclient`/`httpx` e de reflexao de indices SQLite ocorreram sem falhas associadas.

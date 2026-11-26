@@ -100,3 +100,11 @@ A aplicacao utiliza FastAPI com lifespan, configuracao centralizada, cliente Oll
 - Somente `PREPARATION` e `ACTIVE` aceitam novos Players. `PAUSED` e `ENDED` rejeitam o aceite. Criar convites nao depende do estado.
 - A criacao, aceitacao, revogacao, remocao e saida voluntaria sao registradas em `campaign_audit_events`.
 - O Owner nao entra como Player nesta etapa. Designacao de GM por sessao e transferencia de Owner permanecem adiadas; convites nunca atribuem esses papeis.
+
+## Microetapa 2.5.3 - Fundacao de autorizacao
+
+- `User.is_admin` e uma flag persistida, nao recebida do cliente, com valor inicial `false`; nao foi criado fluxo HTTP de promocao administrativa.
+- `AuthorizationService` valida a conta ativa no banco e resolve `ADM` independentemente de `OWNER` e `PLAYER`. O papel Owner vem de `Campaign.owner_user_id`; Player exige vinculo ativo em `CampaignParticipant`.
+- A resolucao pode retornar papeis combinados, mas ADM nao concede acesso a campanhas automaticamente. `AuthorizationContext.require_any` nega por padrao, inclusive quando nenhum papel e exigido.
+- Dependencias FastAPI reutilizaveis exigem Owner/Player para contexto de campanha ou ADM para operacoes administrativas. As rotas existentes ainda nao foram migradas para essa camada.
+- Nenhum papel ou permissao de GM foi criado.

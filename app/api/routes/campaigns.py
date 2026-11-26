@@ -6,6 +6,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.core.auth_engine.auth_dependencies import get_authenticated_user, require_csrf
 from app.core.auth_engine.auth_schemas import AuthUser
+from app.core.authorization_engine.authorization_dependencies import (
+    require_campaign_roles,
+)
+from app.core.authorization_engine.authorization_types import (
+    AuthorizationContext,
+    AuthorizationRole,
+)
 from app.core.campaign_engine.campaign_schemas import (
     CampaignAuditOutput,
     CampaignCreate,
@@ -45,6 +52,12 @@ from app.core.invite_engine.invite_service import (
 
 
 router = APIRouter(prefix="/api/campaigns", tags=["campaigns"])
+_require_owner = require_campaign_roles(AuthorizationRole.OWNER)
+_require_campaign_member = require_campaign_roles(
+    AuthorizationRole.OWNER,
+    AuthorizationRole.PLAYER,
+)
+_require_player = require_campaign_roles(AuthorizationRole.PLAYER)
 
 
 def get_campaign_service(request: Request) -> CampaignService:
@@ -130,10 +143,12 @@ def list_campaigns(
 def get_campaign(
     campaign_id: UUID,
     service: CampaignService = Depends(get_campaign_service),
-    user: AuthUser = Depends(get_authenticated_user),
+    authorization: AuthorizationContext = Depends(
+        _require_campaign_member
+    ),
 ) -> CampaignOutput:
     try:
-        return service.get(user.id, campaign_id)
+        return service.get(authorization.user_id, campaign_id)
     except CampaignError as exc:
         raise campaign_error_response(exc) from exc
 
@@ -143,11 +158,11 @@ def update_campaign(
     campaign_id: UUID,
     data: CampaignUpdate,
     service: CampaignService = Depends(get_campaign_service),
-    user: AuthUser = Depends(get_authenticated_user),
+    authorization: AuthorizationContext = Depends(_require_owner),
     _: None = Depends(require_csrf),
 ) -> CampaignOutput:
     try:
-        return service.update(user.id, campaign_id, data)
+        return service.update(authorization.user_id, campaign_id, data)
     except CampaignError as exc:
         raise campaign_error_response(exc) from exc
 
@@ -156,10 +171,10 @@ def _transition(
     action: str,
     campaign_id: UUID,
     service: CampaignService,
-    user: AuthUser,
+    actor_user_id: UUID,
 ) -> CampaignOutput:
     try:
-        return service.transition(user.id, campaign_id, action)
+        return service.transition(actor_user_id, campaign_id, action)
     except CampaignError as exc:
         raise campaign_error_response(exc) from exc
 
@@ -168,50 +183,50 @@ def _transition(
 def start_campaign(
     campaign_id: UUID,
     service: CampaignService = Depends(get_campaign_service),
-    user: AuthUser = Depends(get_authenticated_user),
+    authorization: AuthorizationContext = Depends(_require_owner),
     _: None = Depends(require_csrf),
 ) -> CampaignOutput:
-    return _transition("start", campaign_id, service, user)
+    return _transition("start", campaign_id, service, authorization.user_id)
 
 
 @router.post("/{campaign_id}/pause", response_model=CampaignOutput)
 def pause_campaign(
     campaign_id: UUID,
     service: CampaignService = Depends(get_campaign_service),
-    user: AuthUser = Depends(get_authenticated_user),
+    authorization: AuthorizationContext = Depends(_require_owner),
     _: None = Depends(require_csrf),
 ) -> CampaignOutput:
-    return _transition("pause", campaign_id, service, user)
+    return _transition("pause", campaign_id, service, authorization.user_id)
 
 
 @router.post("/{campaign_id}/resume", response_model=CampaignOutput)
 def resume_campaign(
     campaign_id: UUID,
     service: CampaignService = Depends(get_campaign_service),
-    user: AuthUser = Depends(get_authenticated_user),
+    authorization: AuthorizationContext = Depends(_require_owner),
     _: None = Depends(require_csrf),
 ) -> CampaignOutput:
-    return _transition("resume", campaign_id, service, user)
+    return _transition("resume", campaign_id, service, authorization.user_id)
 
 
 @router.post("/{campaign_id}/end", response_model=CampaignOutput)
 def end_campaign(
     campaign_id: UUID,
     service: CampaignService = Depends(get_campaign_service),
-    user: AuthUser = Depends(get_authenticated_user),
+    authorization: AuthorizationContext = Depends(_require_owner),
     _: None = Depends(require_csrf),
 ) -> CampaignOutput:
-    return _transition("end", campaign_id, service, user)
+    return _transition("end", campaign_id, service, authorization.user_id)
 
 
 @router.post("/{campaign_id}/reopen", response_model=CampaignOutput)
 def reopen_campaign(
     campaign_id: UUID,
     service: CampaignService = Depends(get_campaign_service),
-    user: AuthUser = Depends(get_authenticated_user),
+    authorization: AuthorizationContext = Depends(_require_owner),
     _: None = Depends(require_csrf),
 ) -> CampaignOutput:
-    return _transition("reopen", campaign_id, service, user)
+    return _transition("reopen", campaign_id, service, authorization.user_id)
 
 
 @router.get(
@@ -221,10 +236,12 @@ def reopen_campaign(
 def list_campaign_audit(
     campaign_id: UUID,
     service: CampaignService = Depends(get_campaign_service),
-    user: AuthUser = Depends(get_authenticated_user),
+    authorization: AuthorizationContext = Depends(
+        require_campaign_roles(AuthorizationRole.OWNER)
+    ),
 ) -> list[CampaignAuditOutput]:
     try:
-        return service.list_audit_events(user.id, campaign_id)
+        return service.list_audit_events(authorization.user_id, campaign_id)
     except CampaignError as exc:
         raise campaign_error_response(exc) from exc
 
@@ -236,10 +253,12 @@ def list_campaign_audit(
 def list_campaign_participants(
     campaign_id: UUID,
     service: CampaignService = Depends(get_campaign_service),
-    user: AuthUser = Depends(get_authenticated_user),
+    authorization: AuthorizationContext = Depends(
+        _require_campaign_member
+    ),
 ) -> list[CampaignParticipantOutput]:
     try:
-        return service.list_participants(user.id, campaign_id)
+        return service.list_participants(authorization.user_id, campaign_id)
     except CampaignError as exc:
         raise campaign_error_response(exc) from exc
 
@@ -251,11 +270,11 @@ def list_campaign_participants(
 def leave_campaign(
     campaign_id: UUID,
     service: CampaignService = Depends(get_campaign_service),
-    user: AuthUser = Depends(get_authenticated_user),
+    authorization: AuthorizationContext = Depends(_require_player),
     _: None = Depends(require_csrf),
 ) -> None:
     try:
-        service.leave_campaign(user.id, campaign_id)
+        service.leave_campaign(authorization.user_id, campaign_id)
     except CampaignError as exc:
         raise campaign_error_response(exc) from exc
 
@@ -268,12 +287,12 @@ def remove_campaign_participant(
     campaign_id: UUID,
     participant_user_id: UUID,
     service: CampaignService = Depends(get_campaign_service),
-    user: AuthUser = Depends(get_authenticated_user),
+    authorization: AuthorizationContext = Depends(_require_owner),
     _: None = Depends(require_csrf),
 ) -> None:
     try:
         service.remove_participant(
-            user.id,
+            authorization.user_id,
             campaign_id,
             participant_user_id,
         )
@@ -310,11 +329,14 @@ def accept_campaign_invite(
 def create_campaign_invite(
     campaign_id: UUID,
     service: InviteService = Depends(get_invite_service),
-    user: AuthUser = Depends(get_authenticated_user),
+    authorization: AuthorizationContext = Depends(_require_owner),
     _: None = Depends(require_csrf),
 ) -> CreatedCampaignInviteOutput:
     try:
-        return service.create_campaign_invite(campaign_id, user.id)
+        return service.create_campaign_invite(
+            campaign_id,
+            authorization.user_id,
+        )
     except InviteError as exc:
         raise invite_error_response(exc) from exc
 
@@ -326,10 +348,13 @@ def create_campaign_invite(
 def list_campaign_invites(
     campaign_id: UUID,
     service: InviteService = Depends(get_invite_service),
-    user: AuthUser = Depends(get_authenticated_user),
+    authorization: AuthorizationContext = Depends(_require_owner),
 ) -> list[CampaignInviteOutput]:
     try:
-        return service.list_campaign_invites(campaign_id, user.id)
+        return service.list_campaign_invites(
+            campaign_id,
+            authorization.user_id,
+        )
     except InviteError as exc:
         raise invite_error_response(exc) from exc
 
@@ -342,14 +367,14 @@ def revoke_campaign_invite(
     campaign_id: UUID,
     invite_id: UUID,
     service: InviteService = Depends(get_invite_service),
-    user: AuthUser = Depends(get_authenticated_user),
+    authorization: AuthorizationContext = Depends(_require_owner),
     _: None = Depends(require_csrf),
 ) -> CampaignInviteOutput:
     try:
         return service.revoke_campaign_invite(
             campaign_id,
             invite_id,
-            user.id,
+            authorization.user_id,
         )
     except InviteError as exc:
         raise invite_error_response(exc) from exc
