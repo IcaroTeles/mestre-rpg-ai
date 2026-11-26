@@ -77,11 +77,17 @@ class DatabaseManager:
             session.close()
 
     @contextmanager
-    def transaction_scope(self) -> Iterator[Session]:
+    def transaction_scope(self, *, immediate: bool = False) -> Iterator[Session]:
         """Executa uma transacao com commit explicito em caso de sucesso."""
 
         session = self.get_session()
         try:
+            if immediate:
+                if self.engine.dialect.name != "sqlite":
+                    raise RuntimeError(
+                        "Transacoes imediatas estao disponiveis apenas no SQLite"
+                    )
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             yield session
             session.commit()
         except Exception:

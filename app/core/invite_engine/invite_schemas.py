@@ -1,6 +1,7 @@
 """Schemas de convites e aceite."""
 
 from datetime import datetime
+from enum import StrEnum
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -25,6 +26,36 @@ class InviteOutput(BaseModel):
 class CreatedInviteOutput(BaseModel):
     invite: InviteOutput
     token: str
+
+
+class CampaignInviteState(StrEnum):
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    EXPIRED = "expired"
+    REVOKED = "revoked"
+
+
+class CampaignInviteOutput(BaseModel):
+    id: UUID
+    created_at: datetime
+    expires_at: datetime
+    used_at: datetime | None
+    revoked_at: datetime | None
+    created_by_user_id: UUID
+    used_by_user_id: UUID | None
+    campaign_id: UUID
+    state: CampaignInviteState
+
+
+class CreatedCampaignInviteOutput(BaseModel):
+    invite: CampaignInviteOutput
+    token: str
+
+
+class AcceptCampaignInviteToken(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=32, max_length=128)
 
 
 class AcceptInviteRequest(BaseModel):

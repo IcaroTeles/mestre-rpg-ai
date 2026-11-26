@@ -76,3 +76,35 @@ A aplicacao utiliza FastAPI com lifespan, configuracao centralizada, cliente Oll
 - O aceite reutiliza UserService e AuthService dentro da mesma sessao transacional.
 - O argumento booleano administrativo e apenas uma barreira interna, nao autorizacao real.
 - Limitacao persistente de tentativas no aceite publico permanece pendente antes da exposicao externa.
+
+## Microetapa 2.5.1 - Estrutura fundamental de campanhas
+
+- `Campaign` armazena nome, descricao, Owner por chave estrangeira, estado, classificacao de duracao, duracao planejada da sessao, frequencia e datas de inicio/conclusao prevista.
+- O estado inicial e `PREPARATION`; as transicoes do Owner sao inicio, pausa, retomada, encerramento e reabertura explicita de `ENDED` para `PREPARATION`.
+- A reabertura e uma acao explicita do Owner e gera evento de auditoria. Campanhas encerradas sao preservadas e nao podem ser editadas ate serem reabertas.
+- Criacao exige usuario existente e ativo. A identidade do Owner vem da sessao autenticada; endpoints mutaveis tambem verificam Origin/Referer e CSRF.
+- A classificacao e `ONE_SHOT`, `SHORT`, `MEDIUM` ou `LONG`; a frequencia e `WEEKLY`, `BIWEEKLY`, `MONTHLY` ou `IRREGULAR`.
+- A duracao planejada da sessao e persistida em minutos, limitada a 120-240, com padrao de 180 minutos. Duracao real nao e calculada porque ainda nao existem sessoes persistidas.
+- Como nao havia infraestrutura de auditoria, foi criada a tabela de dominio `campaign_audit_events`; criacao, atualizacoes relevantes, transicoes e reabertura sao registradas na mesma transacao da alteracao.
+- Tentativas de operacoes por nao-Owners sao registradas no logger `mestre_rpg` e rejeitadas pelo service.
+- O limite tecnico total opcional e configuravel por `CAMPAIGN_MAX_TOTAL`; sem configuracao nao ha limite numerico. Nao foi criado painel, papel ou endpoint ADM nesta microetapa.
+- `UserInvite.campaign_id` permanece opcional sem chave estrangeira, preservando convites antigos e adiando a associacao referencial para a microetapa de participantes.
+- A API adiciona rotas autenticadas de criacao, consulta, edicao, transicao e consulta de auditoria. Nao adiciona participantes, sessoes, personagens, integracao narrativa ou exclusao de campanhas.
+
+## Microetapa 2.5.2 - Participantes e convites de campanha
+
+- `CampaignParticipant` representa somente a participacao ativa como Player; nao armazena Owner ou GM como papeis permanentes.
+- Novos convites de campanha sao vinculados a uma campanha existente, finalidade `player`, uso unico e validade configuravel (48 horas por padrao). Convites antigos sem campanha continuam validos para compatibilidade.
+- Somente o Owner pode criar/revogar convites ou remover Players. Players ativos e Owners podem ler apenas dados basicos da campanha e a lista de participantes; somente o Owner pode ler convites e auditoria.
+- A aceitacao cria ou vincula o Player e consome o convite na mesma transacao. A vaga e revalidada sob `BEGIN IMMEDIATE` no SQLite e bloqueio da campanha nos demais dialetos; o limite e de quatro Players ativos.
+- Somente `PREPARATION` e `ACTIVE` aceitam novos Players. `PAUSED` e `ENDED` rejeitam o aceite. Criar convites nao depende do estado.
+- A criacao, aceitacao, revogacao, remocao e saida voluntaria sao registradas em `campaign_audit_events`.
+- O Owner nao entra como Player nesta etapa. Designacao de GM por sessao e transferencia de Owner permanecem adiadas; convites nunca atribuem esses papeis.
+
+## Microetapa 2.5.3 - Fundacao de autorizacao
+
+- `User.is_admin` e uma flag persistida, nao recebida do cliente, com valor inicial `false`; nao foi criado fluxo HTTP de promocao administrativa.
+- `AuthorizationService` valida a conta ativa no banco e resolve `ADM` independentemente de `OWNER` e `PLAYER`. O papel Owner vem de `Campaign.owner_user_id`; Player exige vinculo ativo em `CampaignParticipant`.
+- A resolucao pode retornar papeis combinados, mas ADM nao concede acesso a campanhas automaticamente. `AuthorizationContext.require_any` nega por padrao, inclusive quando nenhum papel e exigido.
+- Dependencias FastAPI reutilizaveis exigem Owner/Player para contexto de campanha ou ADM para operacoes administrativas. As rotas existentes ainda nao foram migradas para essa camada.
+- Nenhum papel ou permissao de GM foi criado.

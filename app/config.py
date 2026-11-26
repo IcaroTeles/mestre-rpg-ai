@@ -4,8 +4,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -40,6 +41,23 @@ class Settings(BaseSettings):
     session_duration_hours: int = Field(default=12, ge=1, le=24 * 30)
     trusted_origins: str = ""
     invite_validity_hours: int = Field(default=48, ge=1, le=24 * 30)
+    campaign_max_total: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_campaign_limit_backend(self) -> "Settings":
+        if self.campaign_max_total is None:
+            return self
+
+        backend = (
+            make_url(self.database_url).get_backend_name()
+            if self.database_url
+            else "sqlite"
+        )
+        if backend != "sqlite":
+            raise ValueError(
+                f"campaign_max_total exige SQLite; dialeto configurado: {backend}"
+            )
+        return self
 
     def get_trusted_origins(self) -> tuple[str, ...]:
         configured = [

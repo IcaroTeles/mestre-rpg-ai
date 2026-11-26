@@ -324,3 +324,88 @@
 - O booleano administrativo continua como confirmação interna e nao representa autorização segura por papel.
 - Endpoints administrativos continuam inexistentes.
 - Rate limiting persistente permanece pendente antes da exposição pública externa.
+
+## Microetapa 2.5.1 - Estrutura fundamental de campanhas
+
+- **Data:** 2026-11-20
+- **Branch:** `microetapa-2.5.1`
+- **Baseline:** `origin/v0.1` em `b21962ea92b71ac81e85fffef7224ced7d182ba0`, incluindo a integracao da Microetapa 2.4.
+- **Status:** PRONTO PARA AUDITORIA; nao representa aprovacao formal.
+
+### Implementacao
+
+- Criados os modelos SQLAlchemy `Campaign` e `CampaignAuditEvent`, com UUIDs, timestamps, Owner referenciado por FK, estados, classificacao, frequencia e datas.
+- Criados repository, service, schemas e rotas autenticadas para criar/listar/consultar/editar campanhas, controlar transicoes e consultar a auditoria do Owner.
+- O Owner e sempre derivado da identidade autenticada. Escritas exigem origem confiavel e CSRF.
+- Rotas: `GET/POST /api/campaigns`, `GET/PATCH /api/campaigns/{id}`, `POST /api/campaigns/{id}/{start,pause,resume,end,reopen}` e `GET /api/campaigns/{id}/audit`.
+- O estado inicial e `PREPARATION`; o Owner pode iniciar, pausar, retomar, encerrar e explicitamente reabrir uma campanha encerrada para `PREPARATION`.
+- Campanhas encerradas permanecem consultaveis e preservadas; nao existe rota de exclusao.
+- A classificacao de duracao pode ser alterada enquanto a campanha nao estiver encerrada. A sessao planejada aceita 120 a 240 minutos e tem padrao de 180 minutos.
+- Eventos de criacao, atualizacao, classificacao e transicao sao gravados atomicamente com a alteracao. Operacoes nao autorizadas sao rejeitadas e registradas pelo logger existente.
+- O limite global opcional e configuravel pela variavel `CAMPAIGN_MAX_TOTAL`; o padrao e sem limite. Como nao existe infraestrutura ADM, nao foi adicionado painel nem permissao administrativa.
+- A duracao real nao e calculada sem dados de sessoes. `UserInvite.campaign_id` permanece nullable e sem FK nesta etapa.
+
+### Migracao
+
+- Nova revisao `5f3a9d8c1b42`, descendente de `4a7c2e1d9f60`.
+- Upgrade, downgrade para a revisao anterior e reupgrade foram exercitados em banco temporario.
+- A validacao preserva a tabela e o convite preexistente com `campaign_id=NULL`; a migracao nao altera revisoes historicas.
+
+### Validacao
+
+- Testes focalizados de campanhas: 21 aprovados.
+- Suíte completa: 114 testes aprovados, 0 reprovados.
+- Cobertura nova inclui criacao autenticada e Owner atribuido pelo backend, Owner inexistente/inativo, transicoes validas/invalidas, autorizacao, reabertura auditada, preservacao de encerradas, classificacao, datas/duracao, FKs, limite opcional, CSRF, rollback em falha de auditoria e compatibilidade de convites/migracao.
+- A suíte exibiu um aviso de deprecacao do `starlette.testclient` sobre o uso de `httpx`; nao houve falha associada.
+- As requisicoes de diagnostico do Pylance expiraram; a sintaxe e o comportamento foram validados pela execucao da suíte Python.
+
+### Decisoes e limites
+
+- Como nao havia servico de auditoria, foi adicionada uma tabela de eventos especifica de campanhas, nao um framework generico.
+- A reabertura foi implementada explicitamente como `ENDED` -> `PREPARATION`, conforme a regra de reabertura pelo Owner, e gera evento `reopened`.
+- O limite global configuravel e opcional e nao introduz quota por usuario. A configuracao administrativa em interface segue fora do escopo.
+- Participantes, sessoes, personagens, permissao administrativa, IA narrativa, exclusao fisica e rate limiting persistente nao foram implementados.
+
+## Microetapa 2.5.2 - Participantes e convites de campanha
+
+- **Data:** 2026-11-22
+- **Branch:** `microetapa-2.5.2`
+- **Status:** IMPLEMENTACAO CONCLUIDA; AGUARDA NOVA AUDITORIA
+
+### Implementacao
+
+- Adicionado `CampaignParticipant`, com vinculo unico por campanha/usuario, estado ativo e timestamps de ingresso/saida. O modelo nao atribui papeis permanentes de Owner ou GM.
+- Adicionadas rotas para Owner criar/listar/revogar convites, listar/remover Players e para Player sair voluntariamente. Players ativos tambem podem consultar apenas as campanhas de que participam e os dados basicos dessas campanhas.
+- O aceite de convite por conta nova cria a participacao; um aceite autenticado permite a usuarios existentes entrar em outra campanha. Ambos vinculam o Player e consomem o convite na mesma transacao.
+- O limite de quatro Players e revalidado atomicamente com `BEGIN IMMEDIATE` no SQLite e bloqueio da linha da campanha nos demais dialetos.
+- Somente `PREPARATION` e `ACTIVE` aceitam novos Players. A criacao de convite nao e bloqueada por estado.
+- A auditoria registra criacao, aceite, revogacao, remocao e saida voluntaria. Convites listados incluem apenas estado e metadados; o token e retornado somente na criacao.
+- A nova migracao `7c2d1f6a930b` cria a tabela de participantes e adiciona FK/index para `user_invites.campaign_id`, mantendo nullable para convites legados.
+- GM por sessao e transferencia de Owner foram explicitamente adiados; nao ha endpoints ou privilegios de GM nesta etapa.
+
+### Validacao
+
+- Testes focalizados de participantes, campanhas e convites: 50 aprovados, 0 reprovados.
+- A suite exibiu avisos existentes de deprecacao do `starlette.testclient`/`httpx` e de reflexao de indices de expressao SQLite; nao houve falha associada.
+- Diagnosticos do editor: nenhum erro nos arquivos Python alterados.
+
+## Microetapa 2.5.3 - Fundacao central de autorizacao
+
+- **Data:** 2026-11-22
+- **Branch:** `microetapa-2.5.3`
+- **Status:** IMPLEMENTACAO CONCLUIDA; AGUARDA NOVA AUDITORIA
+
+### Implementacao
+
+- Criado `authorization_engine` com contexto imutavel de autorizacao, resolucao de identidade/papeis no banco e dependencias FastAPI para Owner/Player ou ADM.
+- `User.is_admin` e persistido e false por padrao; nenhuma rota de concessao administrativa foi criada.
+- Owner vem de `Campaign.owner_user_id`; Player exige `CampaignParticipant.is_active`; ADM e avaliado independentemente e nao concede acesso a campanha implicitamente.
+- Os guards dependem da identidade carregada pela sessao autenticada, ignoram papeis/IDs enviados pelo cliente e rejeitam configuracao sem papeis permitidos.
+- Nenhuma rota existente foi migrada; GM, WebSocket e ferramentas de IA permanecem fora do escopo.
+- Nova migracao `a4c921f07b31` adiciona a flag ADM sem promover contas existentes.
+
+### Validacao
+
+- Testes focalizados de autorizacao, autenticacao, usuarios e participantes: 71 aprovados, 0 reprovados.
+- O teste de migracao confirma que contas existentes recebem `is_admin=false` e que o downgrade remove a coluna.
+- Avisos de deprecacao do `starlette.testclient`/`httpx` e de reflexao de indices SQLite ocorreram sem falhas associadas.
