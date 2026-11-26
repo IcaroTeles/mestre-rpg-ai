@@ -1,14 +1,15 @@
 """Regras de negocio para gerenciamento interno de usuarios."""
 
+from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy import update
 
 from app.core.database import DatabaseManager
-from datetime import datetime, timezone
-
-from app.core.database_models import User, UserSession
+from app.core.database_models import CampaignParticipant, User, UserSession
+from app.core.session_engine.session_repository import CampaignSessionRepository
 from app.core.user_engine.user_repository import UserRepository
 from app.core.user_engine.user_schemas import (
     UserCreate,
@@ -160,13 +161,28 @@ class UserService:
         return self._set_active(user_id, True)
 
     def _set_active(self, user_id: UUID, is_active: bool) -> UserOutput:
-        with self.database.transaction_scope() as session:
+        immediate = (
+            not is_active and self.database.engine.dialect.name == "sqlite"
+        )
+        with self.database.transaction_scope(immediate=immediate) as session:
             user = UserRepository(session).get_by_id(user_id)
             if user is None:
                 raise UserNotFoundError("Usuario inexistente")
             user.is_active = is_active
             if not is_active:
                 now = datetime.now(timezone.utc)
+                session.execute(
+                    update(CampaignParticipant)
+                    .where(
+                        CampaignParticipant.user_id == user.id,
+                        CampaignParticipant.is_active.is_(True),
+                    )
+                    .values(is_active=False, ended_at=now)
+                )
+                CampaignSessionRepository(session).clear_gm_assignments_for_user(
+                    user.id,
+                    now,
+                )
                 sessions = session.query(UserSession).filter(
                     UserSession.user_id == user.id,
                     UserSession.revoked_at.is_(None),

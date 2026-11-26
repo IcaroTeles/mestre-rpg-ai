@@ -108,3 +108,37 @@ A aplicacao utiliza FastAPI com lifespan, configuracao centralizada, cliente Oll
 - A resolucao pode retornar papeis combinados, mas ADM nao concede acesso a campanhas automaticamente. `AuthorizationContext.require_any` nega por padrao, inclusive quando nenhum papel e exigido.
 - Dependencias FastAPI reutilizaveis exigem Owner/Player para contexto de campanha ou ADM para operacoes administrativas. As rotas existentes ainda nao foram migradas para essa camada.
 - Nenhum papel ou permissao de GM foi criado.
+
+## Microetapa 2.6.1 - Persistencia de sessoes
+
+- `CampaignSession` representa o registro persistente inicial de uma sessao de campanha; cada linha possui UUID, FK obrigatoria `campaign_id` e timestamps de criacao/atualizacao.
+- Varias sessoes podem referenciar uma campanha. `ON DELETE RESTRICT` impede excluir campanhas com sessoes; a migracao `cc26e10a71bd` e reversivel.
+- Nao foram introduzidos estados, participantes de sessao, permissoes, rotas ou servicos.
+
+## Microetapa 2.6.2 - Ciclo de vida das sessoes
+
+- Estados: `SCHEDULED`, `ACTIVE`, `PAUSED`, `COMPLETED` e `CANCELLED`. `SCHEDULED` e o padrao; `COMPLETED` e `CANCELLED` sao terminais.
+- Transicoes: `SCHEDULED` para `ACTIVE` ou `CANCELLED`; `ACTIVE` para `PAUSED`, `COMPLETED` ou `CANCELLED`; `PAUSED` para `ACTIVE`, `COMPLETED` ou `CANCELLED`.
+- `started_at` preserva a primeira ativacao; `paused_at` registra a pausa mais recente; `completed_at` e `cancelled_at` marcam a terminalizacao; `updated_at` e atualizado em toda transicao. Nao ha historico de eventos nesta etapa.
+- As rotas de sessoes usam os guards centrais: Owner cria e transiciona sessoes da propria campanha; Owner e Player ativo consultam; ADM nao substitui esses papeis. Os registros sao buscados junto ao `campaign_id` para manter isolamento.
+
+## Microetapa 2.6.3 - Designacao de GM por sessao
+
+- `CampaignSession.gm_user_id` e opcional; a coluna permite no maximo um GM humano por sessao. A migracao `e236ac904b7d` adiciona FK para `users` com `RESTRICT`.
+- Somente o Owner da campanha pode designar, substituir ou remover o GM. A consulta e permitida a Owner e Player ativo; o GM escolhido deve ser o Owner ativo ou um Player ativo daquela campanha.
+- Designar um Player nao cria outro vinculo nem altera o limite de quatro Players; designar o Owner tambem nao cria vinculo de Player.
+- Se um Player designado sair ou for removido, sua designacao e limpa atomicamente em todas as sessoes da campanha. O GM Owner permanece designado.
+- GM nao e papel global e nao recebe privilegios especiais nesta microetapa.
+
+## Microetapa 2.6.4 - Acesso dos Players as sessoes
+
+- Owner e todos os Players ativos consultam as sessoes de sua campanha pelos guards centrais; listagem e detalhe sempre filtram por `campaign_id`.
+- O acesso nao cria associacao individual entre Player e sessao. A desativacao do vinculo por remocao ou saida revoga imediatamente o acesso.
+- O limite de quatro Players permanece no fluxo de participantes/convites; GM Player continua sendo contado por seu vinculo de campanha, e GM Owner nao cria vinculo.
+- Testes de regressao confirmam acesso e revogacao, isolamento de campanhas e o limite inclusive sob concorrencia. Nenhuma alteracao de producao foi necessaria nesta etapa.
+
+## Microetapa 2.6.6 - Desativacao de usuarios
+
+- Desativar uma conta encerra todos os vinculos ativos de Player e remove suas designacoes de GM, em uma unica transacao; a vaga de Player fica disponivel e o acesso decorrente desses vinculos e revogado.
+- `ended_at` e `CampaignSession.updated_at` registram as alteracoes. Campanhas, sessoes, propriedade e designacoes de outros usuarios permanecem intactas.
+- A operacao tambem revoga as sessoes de autenticacao da conta. No SQLite, a transacao usa `BEGIN IMMEDIATE`.

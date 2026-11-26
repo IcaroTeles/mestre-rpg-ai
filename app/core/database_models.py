@@ -30,6 +30,7 @@ from app.core.campaign_engine.campaign_types import (
     CampaignFrequency,
     CampaignStatus,
 )
+from app.core.session_engine.session_types import CampaignSessionStatus
 
 
 class Base(DeclarativeBase):
@@ -240,6 +241,72 @@ class Campaign(Base):
         ),
         Index("ix_campaigns_owner_user_id", owner_user_id),
         Index("ix_campaigns_status", status),
+    )
+
+
+class CampaignSession(Base):
+    """Sessao persistente pertencente a uma campanha."""
+
+    __tablename__ = "campaign_sessions"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    campaign_id: Mapped[UUID] = mapped_column(
+        ForeignKey("campaigns.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    gm_user_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    status: Mapped[CampaignSessionStatus] = mapped_column(
+        SqlEnum(
+            CampaignSessionStatus,
+            native_enum=False,
+            values_callable=lambda enum_class: [member.value for member in enum_class],
+            create_constraint=True,
+            name="ck_campaign_sessions_status",
+        ),
+        nullable=False,
+        default=CampaignSessionStatus.SCHEDULED,
+        server_default=CampaignSessionStatus.SCHEDULED.value,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+    )
+    started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    paused_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+    cancelled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    __table_args__ = (
+        Index("ix_campaign_sessions_campaign_id", campaign_id),
+        Index(
+            "ix_campaign_sessions_campaign_gm",
+            campaign_id,
+            gm_user_id,
+        ),
     )
 
 

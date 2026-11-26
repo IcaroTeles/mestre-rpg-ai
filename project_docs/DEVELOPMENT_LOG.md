@@ -409,3 +409,91 @@
 - Testes focalizados de autorizacao, autenticacao, usuarios e participantes: 71 aprovados, 0 reprovados.
 - O teste de migracao confirma que contas existentes recebem `is_admin=false` e que o downgrade remove a coluna.
 - Avisos de deprecacao do `starlette.testclient`/`httpx` e de reflexao de indices SQLite ocorreram sem falhas associadas.
+
+## Microetapa 2.6.1 - Persistencia de sessoes de campanha
+
+- **Data:** 2026-11-26
+- **Status:** IMPLEMENTACAO CONCLUIDA
+
+### Implementacao
+
+- Criada a entidade `CampaignSession`, persistida em `campaign_sessions`, com UUID, `campaign_id` obrigatorio e timestamps de criacao/atualizacao.
+- A FK para campanhas usa `ON DELETE RESTRICT`; um indice atende consultas por campanha. A cardinalidade muitos-para-um segue o padrao atual de FK, sem adicionar navegacao ORM.
+- A migracao reversivel `cc26e10a71bd` cria a tabela e o indice; o downgrade remove ambos.
+- Nenhuma rota, servico, estado de sessao, permissao ou funcionalidade de jogo foi adicionada.
+
+### Validacao
+
+- Testes direcionados de sessoes e campanhas: 26 aprovados, 0 reprovados.
+- O teste de migracao validou upgrade, downgrade e novo upgrade; os testes confirmaram persistencia de varias sessoes por campanha e integridade referencial `RESTRICT`.
+- Avisos existentes de deprecacao do `starlette.testclient`/`httpx` e de reflexao de indices de expressao SQLite ocorreram sem falhas associadas.
+
+## Microetapa 2.6.2 - Ciclo de vida das sessoes
+
+- **Data:** 2026-11-26
+- **Status:** IMPLEMENTACAO CONCLUIDA
+
+### Implementacao
+
+- `CampaignSession` agora persiste `SCHEDULED`, `ACTIVE`, `PAUSED`, `COMPLETED` ou `CANCELLED`; a migracao `f48e2d903a6c` define `SCHEDULED` para registros existentes e tem downgrade reversivel.
+- O servico valida a matriz de transicoes e bloqueia os estados terminais; no SQLite usa transacao imediata e, nos demais bancos, bloqueio da linha.
+- `started_at` registra somente a primeira ativacao; `paused_at` acompanha a pausa mais recente; `completed_at` e `cancelled_at` registram a entrada no estado terminal; `updated_at` muda em toda transicao.
+- Rotas autenticadas permitem Owner criar e administrar, e Owner/Player ativo consultar. A identidade e os papeis sao resolvidos pela autorizacao central; ADM nao tem bypass.
+- Nao foram criados historico completo de eventos, GM, participantes de sessao, personagens ou combate.
+
+### Validacao
+
+- Testes direcionados de ciclo de vida, persistencia, participantes e autorizacao: 24 aprovados, 0 reprovados.
+- Cobertos todos os pares de transicao, timestamps, estados terminais, autorizacao por papel, isolamento entre campanhas e upgrade/downgrade com preservacao de dados.
+- Avisos existentes de deprecacao do `starlette.testclient`/`httpx` e de reflexao de indices de expressao SQLite ocorreram sem falhas associadas.
+
+## Microetapa 2.6.3 - Designacao de GM por sessao
+
+- **Data:** 2026-11-26
+- **Status:** IMPLEMENTACAO CONCLUIDA
+
+### Implementacao
+
+- `CampaignSession.gm_user_id` e opcional, limitado a um GM por sessao e protegido por FK para `users`; a migracao reversivel `e236ac904b7d` preserva sessoes existentes sem GM.
+- Somente o Owner pode designar, substituir ou remover o GM. A camada central permite consulta apenas a Owner/Player ativo; o candidato e validado no banco como Owner ativo ou Player ativo da campanha.
+- Quando um Player designado sai ou e removido, todas as suas designacoes naquela campanha sao limpas na mesma transacao. A designacao do Owner nao e afetada.
+- GM nao e papel global, nao cria vinculo de Player e nao ganha permissoes operacionais adicionais.
+
+### Validacao
+
+- Testes direcionados de GM, sessoes, participantes e autorizacao: 27 aprovados, 0 reprovados.
+- Cobertos designacao, substituicao, consulta, remocao, elegibilidade, isolamento, saida/remocao de Player e migracao reversivel.
+- Avisos existentes de deprecacao do `starlette.testclient`/`httpx` e de reflexao de indices de expressao SQLite ocorreram sem falhas associadas.
+
+## Microetapa 2.6.4 - Acesso dos Players as sessoes
+
+- **Data:** 2026-11-26
+- **Status:** VERIFICACAO CONCLUIDA
+
+### Verificacao
+
+- A implementacao existente ja autoriza Owner e Player ativo pelas dependencias centrais; listagem e consulta filtram a sessao pela campanha da rota.
+- Saida e remocao desativam o vinculo de Player, revogando imediatamente as consultas sem associacao individual de participantes por sessao.
+- Nenhuma alteracao de producao foi necessaria. Foram acrescentados testes direcionados para acesso antes/depois de remocao e saida.
+
+### Validacao
+
+- Testes direcionados de acesso a sessoes: 6 aprovados; limite de quatro Players, incluindo concorrencia: 2 aprovados; total 8 aprovados, 0 reprovados.
+- Os avisos existentes de deprecacao do `starlette.testclient`/`httpx` e reflexao de indices SQLite ocorreram sem falhas associadas.
+
+## Microetapa 2.6.6 - Desativacao consistente de usuarios
+
+- **Data:** 2026-11-26
+- **Status:** IMPLEMENTACAO CONCLUIDA
+
+### Implementacao
+
+- Desativar uma conta encerra atomicamente todos os vinculos ativos de Player, registra `ended_at` e remove todas as designacoes de GM do usuario, atualizando `CampaignSession.updated_at`.
+- Campanhas, sessoes, historico, propriedade e designacoes de outros usuarios sao preservados. A desativacao tambem revoga as sessoes de autenticacao existentes.
+- SQLite inicia a transacao de desativacao com `BEGIN IMMEDIATE` para serializar a operacao.
+
+### Validacao
+
+- Testes direcionados de desativacao, reativacao, limpeza de GM e limite de Players: 9 aprovados, 0 reprovados.
+- `git diff --check` concluido sem erros.
+- Avisos existentes de deprecacao do `starlette.testclient`/`httpx` e reflexao de indices SQLite ocorreram sem falhas associadas.

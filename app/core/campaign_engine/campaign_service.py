@@ -24,6 +24,7 @@ from app.core.database_models import (
     CampaignParticipant,
     User,
 )
+from app.core.session_engine.session_repository import CampaignSessionRepository
 
 
 logger = logging.getLogger("mestre_rpg")
@@ -225,6 +226,11 @@ class CampaignService:
                 raise CampaignParticipantNotFoundError(
                     "Participante inexistente ou inativo"
                 )
+            CampaignSessionRepository(session).clear_gm_assignments_for_player(
+                campaign_id,
+                participant_user_id,
+                now,
+            )
             participant.is_active = False
             participant.ended_at = now
             session.add(
@@ -270,6 +276,11 @@ class CampaignService:
             )
             if participant is None:
                 raise CampaignForbiddenError("Operacao nao autorizada")
+            CampaignSessionRepository(session).clear_gm_assignments_for_player(
+                campaign_id,
+                actor_user_id,
+                now,
+            )
             participant.is_active = False
             participant.ended_at = now
             session.add(

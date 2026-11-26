@@ -16,6 +16,7 @@ from app.core.database import DatabaseManager
 from app.api.routes.auth import router as auth_router
 from app.api.routes.campaigns import router as campaigns_router
 from app.api.routes.invites import router as invites_router
+from app.api.routes.sessions import router as sessions_router
 
 
 def configure_logging(log_dir: Path) -> logging.Logger:
@@ -63,6 +64,7 @@ app.state.settings = settings
 app.include_router(auth_router)
 app.include_router(invites_router)
 app.include_router(campaigns_router)
+app.include_router(sessions_router)
 
 frontend_dir = Path(__file__).resolve().parent / "frontend"
 templates = Jinja2Templates(directory=str(frontend_dir / "templates"))
