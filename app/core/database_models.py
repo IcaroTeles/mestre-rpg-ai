@@ -15,6 +15,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    TypeDecorator,
     UniqueConstraint,
     false,
     func,
@@ -35,6 +36,25 @@ from app.core.session_engine.session_types import CampaignSessionStatus
 
 class Base(DeclarativeBase):
     """Base vazia para evolucao segura das futuras entidades."""
+
+
+class UTCDateTime(TypeDecorator):
+    """Normaliza datetimes para UTC antes da persistencia sem alterar o DDL."""
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(
+        self,
+        value: datetime | None,
+        dialect,
+    ) -> datetime | None:
+        del dialect
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
 
 
 class User(Base):
@@ -111,7 +131,7 @@ class UserSession(Base):
 
 
 class UserInvite(Base):
-    """Convite individual e de uso unico para ingresso de jogador."""
+    """Convite individual e de uso unico para uma campanha ou conta."""
 
     __tablename__ = "user_invites"
 
@@ -124,7 +144,7 @@ class UserInvite(Base):
         server_default=func.now(),
     )
     expires_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
+        UTCDateTime(),
         nullable=False,
     )
     used_at: Mapped[datetime | None] = mapped_column(
@@ -143,6 +163,10 @@ class UserInvite(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    recipient_user_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
     purpose: Mapped[str] = mapped_column(String(32), nullable=False, default="player")
     campaign_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("campaigns.id", ondelete="RESTRICT"),
@@ -154,7 +178,18 @@ class UserInvite(Base):
         Index("ix_user_invites_created_by_user_id", created_by_user_id),
         Index("ix_user_invites_used_by_user_id", used_by_user_id),
         Index("ix_user_invites_expires_at", expires_at),
-        CheckConstraint("purpose = 'player'", name="ck_user_invites_player_purpose"),
+        Index(
+            "ix_user_invites_campaign_recipient",
+            campaign_id,
+            recipient_user_id,
+            purpose,
+        ),
+        CheckConstraint(
+            "(purpose = 'player' AND recipient_user_id IS NULL) OR "
+            "(purpose = 'spectator' AND campaign_id IS NOT NULL "
+            "AND recipient_user_id IS NOT NULL)",
+            name="ck_user_invites_purpose",
+        ),
     )
 
 
@@ -353,6 +388,52 @@ class CampaignParticipant(Base):
             is_active,
         ),
         Index("ix_campaign_participants_user_id", user_id),
+    )
+
+
+class CampaignSpectator(Base):
+    """Vinculo persistente de um espectador com uma campanha."""
+
+    __tablename__ = "campaign_spectators"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    campaign_id: Mapped[UUID] = mapped_column(
+        ForeignKey("campaigns.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default=true(),
+    )
+    joined_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+    )
+    ended_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "campaign_id",
+            "user_id",
+            name="uq_campaign_spectators_campaign_user",
+        ),
+        Index(
+            "ix_campaign_spectators_campaign_active",
+            campaign_id,
+            is_active,
+        ),
+        Index("ix_campaign_spectators_user_id", user_id),
     )
 
 

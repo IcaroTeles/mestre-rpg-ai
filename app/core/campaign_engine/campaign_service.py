@@ -458,6 +458,7 @@ class CampaignService:
         if (
             campaign.owner_user_id != actor_user_id
             and not repository.is_active_participant(campaign.id, actor_user_id)
+            and not repository.is_active_spectator(campaign.id, actor_user_id)
         ):
             logger.warning(
                 "Operacao de campanha nao autorizada: campaign_id=%s actor_user_id=%s operation=consult",

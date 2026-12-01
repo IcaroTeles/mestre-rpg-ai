@@ -22,6 +22,7 @@ from app.core.database import DatabaseManager
 from app.core.database_models import (
     CampaignAuditEvent,
     CampaignParticipant,
+    CampaignSpectator,
     User,
     UserInvite,
 )
@@ -37,6 +38,7 @@ from app.core.invite_engine.invite_service import (
     InviteService,
     InviteUnauthorizedError,
 )
+from app.core.session_engine.session_service import CampaignSessionService
 from app.core.user_engine.user_schemas import UserCreate
 from app.core.user_engine.user_service import UserService
 from app.main import app
@@ -527,6 +529,86 @@ def test_campaign_reads_and_invite_management_are_isolated_by_membership(
     }.issubset(actions)
 
 
+def test_spectator_has_campaign_and_session_read_only_access(app_database, owner):
+    database = app_database
+    campaign = create_campaign(database, owner)
+    other_owner = create_user(database, "otherowner")
+    other_campaign = create_campaign(database, other_owner)
+    spectator = create_user(database, "reader")
+    AuthService(database).set_password(spectator.id, "SenhaSegura123")
+    with database.transaction_scope() as session:
+        session.add(
+            CampaignSpectator(
+                campaign_id=campaign.id,
+                user_id=spectator.id,
+                is_active=True,
+            )
+        )
+    campaign_session = CampaignSessionService(database).create(campaign.id)
+
+    with TestClient(app) as client:
+        headers = login(client, "reader")
+        listed = client.get("/api/campaigns", headers=headers)
+        assert listed.status_code == 200
+        assert [item["id"] for item in listed.json()] == [str(campaign.id)]
+
+        assert client.get(
+            f"/api/campaigns/{campaign.id}",
+            headers=headers,
+        ).status_code == 200
+        assert client.get(
+            f"/api/campaigns/{campaign.id}/participants",
+            headers=headers,
+        ).status_code == 200
+        assert client.get(
+            f"/api/campaigns/{other_campaign.id}",
+            headers=headers,
+        ).status_code == 403
+        sessions_url = f"/api/campaigns/{campaign.id}/sessions"
+        assert client.get(sessions_url, headers=headers).status_code == 200
+        assert client.get(
+            f"{sessions_url}/{campaign_session.id}",
+            headers=headers,
+        ).status_code == 200
+        assert client.get(
+            f"{sessions_url}/{campaign_session.id}/gm",
+            headers=headers,
+        ).status_code == 200
+
+        assert client.patch(
+            f"/api/campaigns/{campaign.id}",
+            headers=headers,
+            json={"name": "Changed by spectator"},
+        ).status_code == 403
+        assert client.patch(
+            f"{sessions_url}/{campaign_session.id}/status",
+            headers=headers,
+            json={"status": "ACTIVE"},
+        ).status_code == 403
+        assert client.post(
+            f"{sessions_url}",
+            headers=headers,
+        ).status_code == 403
+        assert client.post(
+            f"/api/campaigns/{campaign.id}/start",
+            headers=headers,
+        ).status_code == 403
+
+        with database.transaction_scope() as session:
+            link = session.scalar(
+                select(CampaignSpectator).where(
+                    CampaignSpectator.campaign_id == campaign.id,
+                    CampaignSpectator.user_id == spectator.id,
+                )
+            )
+            link.is_active = False
+
+        assert client.get(
+            f"/api/campaigns/{campaign.id}",
+            headers=headers,
+        ).status_code == 403
+
+
 def test_player_can_leave_and_campaign_access_is_removed(app_database, owner):
     database = app_database
     campaign = create_campaign(database, owner)
@@ -571,3 +653,344 @@ def test_player_can_leave_and_campaign_access_is_removed(app_database, owner):
                 CampaignAuditEvent.action == "participant_left",
             )
         ) == "participant_left"
+
+
+def test_spectator_http_read_only_write_blocks_isolation_and_deactivation(
+    app_database,
+    owner,
+):
+    database = app_database
+    campaign = create_campaign(database, owner)
+    other_owner = create_user(database, "otherowner")
+    other_campaign = create_campaign(database, other_owner)
+    player = create_user(database, "activeplayer")
+    other_player = create_user(database, "otherplayer")
+    spectator = create_user(database, "activespectator")
+    deactivated_spectator = create_user(database, "deactivatedspec")
+    admin = create_user(database, "httpadmin")
+
+    auth = AuthService(database)
+    for user in (
+        owner,
+        other_owner,
+        player,
+        other_player,
+        spectator,
+        deactivated_spectator,
+        admin,
+    ):
+        auth.set_password(user.id, "SenhaSegura123")
+
+    with database.transaction_scope() as session:
+        session.get(User, admin.id).is_admin = True
+        session.add_all(
+            [
+                CampaignParticipant(
+                    campaign_id=campaign.id,
+                    user_id=player.id,
+                    is_active=True,
+                ),
+                CampaignParticipant(
+                    campaign_id=other_campaign.id,
+                    user_id=other_player.id,
+                    is_active=True,
+                ),
+                CampaignSpectator(
+                    campaign_id=campaign.id,
+                    user_id=spectator.id,
+                    is_active=True,
+                ),
+                CampaignSpectator(
+                    campaign_id=campaign.id,
+                    user_id=deactivated_spectator.id,
+                    is_active=True,
+                ),
+            ]
+        )
+
+    sessions = CampaignSessionService(database)
+    campaign_session = sessions.create(campaign.id)
+    sessions.assign_gm(campaign.id, campaign_session.id, player.id)
+    other_session = sessions.create(other_campaign.id)
+    sessions.assign_gm(other_campaign.id, other_session.id, other_player.id)
+    pending_invite = InviteService(database).create_campaign_invite(campaign.id, owner.id)
+
+    with TestClient(app) as client:
+        for actor in ("owner", "activeplayer", "activespectator"):
+            headers = login(client, actor)
+            listed = client.get("/api/campaigns", headers=headers)
+            assert listed.status_code == 200
+            assert [item["id"] for item in listed.json()] == [str(campaign.id)]
+            assert client.get(
+                f"/api/campaigns/{campaign.id}",
+                headers=headers,
+            ).status_code == 200
+            participants_resp = client.get(
+                f"/api/campaigns/{campaign.id}/participants",
+                headers=headers,
+            )
+            assert participants_resp.status_code == 200
+            assert [item["user_id"] for item in participants_resp.json()] == [
+                str(player.id)
+            ]
+            assert client.get(
+                f"/api/campaigns/{campaign.id}/sessions",
+                headers=headers,
+            ).status_code == 200
+            assert client.get(
+                f"/api/campaigns/{campaign.id}/sessions/{campaign_session.id}",
+                headers=headers,
+            ).status_code == 200
+            gm_resp = client.get(
+                f"/api/campaigns/{campaign.id}/sessions/{campaign_session.id}/gm",
+                headers=headers,
+            )
+            assert gm_resp.status_code == 200
+            assert gm_resp.json()["user_id"] == str(player.id)
+
+        spectator_headers = login(client, "activespectator")
+        # Bloqueio de auditoria, convites e escrita na campanha autorizada
+        assert client.get(
+            f"/api/campaigns/{campaign.id}/audit",
+            headers=spectator_headers,
+        ).status_code == 403
+        assert client.get(
+            f"/api/campaigns/{campaign.id}/invites",
+            headers=spectator_headers,
+        ).status_code == 403
+        assert client.post(
+            f"/api/campaigns/{campaign.id}/invites",
+            headers=spectator_headers,
+        ).status_code == 403
+        assert client.delete(
+            f"/api/campaigns/{campaign.id}/invites/{pending_invite.invite.id}",
+            headers=spectator_headers,
+        ).status_code == 403
+        assert client.delete(
+            f"/api/campaigns/{campaign.id}/participants/me",
+            headers=spectator_headers,
+        ).status_code == 403
+        assert client.delete(
+            f"/api/campaigns/{campaign.id}/participants/{player.id}",
+            headers=spectator_headers,
+        ).status_code == 403
+        assert client.patch(
+            f"/api/campaigns/{campaign.id}",
+            headers=spectator_headers,
+            json={"name": "Alterado por espectador"},
+        ).status_code == 403
+        for lifecycle_action in ("start", "pause", "resume", "end", "reopen"):
+            assert client.post(
+                f"/api/campaigns/{campaign.id}/{lifecycle_action}",
+                headers=spectator_headers,
+            ).status_code == 403
+        assert client.post(
+            f"/api/campaigns/{campaign.id}/sessions",
+            headers=spectator_headers,
+        ).status_code == 403
+        assert client.patch(
+            f"/api/campaigns/{campaign.id}/sessions/{campaign_session.id}/status",
+            headers=spectator_headers,
+            json={"status": "ACTIVE"},
+        ).status_code == 403
+        assert client.put(
+            f"/api/campaigns/{campaign.id}/sessions/{campaign_session.id}/gm",
+            headers=spectator_headers,
+            json={"user_id": str(spectator.id)},
+        ).status_code == 403
+        assert client.delete(
+            f"/api/campaigns/{campaign.id}/sessions/{campaign_session.id}/gm",
+            headers=spectator_headers,
+        ).status_code == 403
+
+        # Isolamento entre campanhas para o espectador
+        assert client.get(
+            f"/api/campaigns/{other_campaign.id}",
+            headers=spectator_headers,
+        ).status_code == 403
+        assert client.get(
+            f"/api/campaigns/{other_campaign.id}/participants",
+            headers=spectator_headers,
+        ).status_code == 403
+        assert client.get(
+            f"/api/campaigns/{other_campaign.id}/sessions",
+            headers=spectator_headers,
+        ).status_code == 403
+        assert client.get(
+            f"/api/campaigns/{other_campaign.id}/sessions/{other_session.id}",
+            headers=spectator_headers,
+        ).status_code == 403
+        assert client.get(
+            f"/api/campaigns/{other_campaign.id}/sessions/{other_session.id}/gm",
+            headers=spectator_headers,
+        ).status_code == 403
+        assert client.get(
+            f"/api/campaigns/{campaign.id}/sessions/{other_session.id}",
+            headers=spectator_headers,
+        ).status_code == 404
+        assert client.get(
+            f"/api/campaigns/{campaign.id}/sessions/{other_session.id}/gm",
+            headers=spectator_headers,
+        ).status_code == 404
+
+        # ADM sem vinculo nao recebe acesso implicito as rotas de campanha
+        admin_headers = login(client, "httpadmin")
+        assert client.get("/api/campaigns", headers=admin_headers).json() == []
+        assert client.get(
+            f"/api/campaigns/{campaign.id}",
+            headers=admin_headers,
+        ).status_code == 403
+        assert client.get(
+            f"/api/campaigns/{campaign.id}/participants",
+            headers=admin_headers,
+        ).status_code == 403
+        assert client.get(
+            f"/api/campaigns/{campaign.id}/sessions",
+            headers=admin_headers,
+        ).status_code == 403
+        assert client.get(
+            f"/api/campaigns/{campaign.id}/audit",
+            headers=admin_headers,
+        ).status_code == 403
+        assert client.post(
+            f"/api/campaigns/{campaign.id}/start",
+            headers=admin_headers,
+        ).status_code == 403
+        assert client.post(
+            f"/api/campaigns/{campaign.id}/sessions",
+            headers=admin_headers,
+        ).status_code == 403
+
+        # Usuario desativado com historico de espectador perde acesso e nao recupera na reativacao
+        deactivated_headers = login(client, "deactivatedspec")
+        assert client.get(
+            f"/api/campaigns/{campaign.id}",
+            headers=deactivated_headers,
+        ).status_code == 200
+
+        UserService(database).deactivate(deactivated_spectator.id)
+        assert client.get(
+            f"/api/campaigns/{campaign.id}",
+            headers=deactivated_headers,
+        ).status_code == 401
+        assert client.get(
+            f"/api/campaigns/{campaign.id}/participants",
+            headers=deactivated_headers,
+        ).status_code == 401
+        assert client.get(
+            f"/api/campaigns/{campaign.id}/sessions",
+            headers=deactivated_headers,
+        ).status_code == 401
+        assert client.get("/api/auth/me").status_code == 401
+        assert client.post(
+            "/api/auth/login",
+            headers={"Origin": ORIGIN},
+            json={
+                "username_or_email": "deactivatedspec",
+                "password": "SenhaSegura123",
+            },
+        ).status_code == 401
+
+        UserService(database).reactivate(deactivated_spectator.id)
+        reactivated_headers = login(client, "deactivatedspec")
+        assert client.get("/api/campaigns", headers=reactivated_headers).json() == []
+        assert client.get(
+            f"/api/campaigns/{campaign.id}",
+            headers=reactivated_headers,
+        ).status_code == 403
+
+
+def test_http_spectator_invite_cannot_be_accepted_through_player_endpoints(
+    app_database,
+    owner,
+):
+    database = app_database
+    campaign = create_campaign(database, owner)
+    recipient = create_user(database, "specrecipient")
+    player_user = create_user(database, "existingplayer")
+    AuthService(database).set_password(owner.id, "SenhaSegura123")
+    AuthService(database).set_password(recipient.id, "SenhaSegura123")
+    AuthService(database).set_password(player_user.id, "SenhaSegura123")
+
+    invites = InviteService(database)
+    spectator_invite = invites.create_spectator_invite(
+        campaign.id,
+        owner.id,
+        recipient.email,
+    )
+
+    with TestClient(app) as client:
+        public_attempt = client.post(
+            "/api/invites/accept",
+            headers={"Origin": ORIGIN},
+            json={
+                "token": spectator_invite.token,
+                "username": "tentativaspec",
+                "email": "tentativaspec@example.com",
+                "display_name": "Tentativa Spec",
+                "password": "SenhaSegura123",
+            },
+        )
+        assert public_attempt.status_code == 400
+
+        recipient_headers = login(client, "specrecipient")
+        campaign_accept_attempt = client.post(
+            f"/api/campaigns/{campaign.id}/invites/accept",
+            headers=recipient_headers,
+            json={"token": spectator_invite.token},
+        )
+        assert campaign_accept_attempt.status_code == 404
+
+        # Fluxos HTTP normais de convite Player continuam funcionando
+        owner_headers = login(client, "owner")
+        created_player_invite = client.post(
+            f"/api/campaigns/{campaign.id}/invites",
+            headers=owner_headers,
+        )
+        assert created_player_invite.status_code == 201
+        player_token = created_player_invite.json()["token"]
+
+        player_headers = login(client, "existingplayer")
+        accepted_existing = client.post(
+            f"/api/campaigns/{campaign.id}/invites/accept",
+            headers=player_headers,
+            json={"token": player_token},
+        )
+        assert accepted_existing.status_code == 200
+        assert accepted_existing.json()["user_id"] == str(player_user.id)
+
+        owner_headers = login(client, "owner")
+        created_new_user_invite = client.post(
+            f"/api/campaigns/{campaign.id}/invites",
+            headers=owner_headers,
+        )
+        assert created_new_user_invite.status_code == 201
+        accepted_new_user = client.post(
+            "/api/invites/accept",
+            headers={"Origin": ORIGIN},
+            json={
+                "token": created_new_user_invite.json()["token"],
+                "username": "novojogadorhttp",
+                "email": "novojogadorhttp@example.com",
+                "display_name": "Novo Jogador HTTP",
+                "password": "SenhaSegura123",
+            },
+        )
+        assert accepted_new_user.status_code == 200
+        assert accepted_new_user.json()["user"]["username"] == "novojogadorhttp"
+
+    with database.session_scope() as session:
+        stored_spec_invite = session.get(UserInvite, spectator_invite.invite.id)
+        assert stored_spec_invite.used_at is None
+        assert session.scalar(
+            select(CampaignSpectator).where(
+                CampaignSpectator.campaign_id == campaign.id,
+                CampaignSpectator.user_id == recipient.id,
+            )
+        ) is None
+        assert session.scalar(
+            select(CampaignParticipant).where(
+                CampaignParticipant.campaign_id == campaign.id,
+                CampaignParticipant.user_id == recipient.id,
+            )
+        ) is None

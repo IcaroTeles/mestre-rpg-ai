@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.core.auth_engine.auth_dependencies import require_csrf
 from app.core.authorization_engine.authorization_dependencies import (
+    require_campaign_read_access,
     require_campaign_roles,
 )
 from app.core.authorization_engine.authorization_types import (
@@ -32,10 +33,7 @@ router = APIRouter(
     tags=["campaign-sessions"],
 )
 _require_owner = require_campaign_roles(AuthorizationRole.OWNER)
-_require_campaign_member = require_campaign_roles(
-    AuthorizationRole.OWNER,
-    AuthorizationRole.PLAYER,
-)
+_require_campaign_reader = require_campaign_read_access()
 
 
 def get_campaign_session_service(request: Request) -> CampaignSessionService:
@@ -79,7 +77,7 @@ def create_campaign_session(
 def list_campaign_sessions(
     campaign_id: UUID,
     service: CampaignSessionService = Depends(get_campaign_session_service),
-    _: AuthorizationContext = Depends(_require_campaign_member),
+    _: AuthorizationContext = Depends(_require_campaign_reader),
 ) -> list[CampaignSessionOutput]:
     try:
         return service.list_by_campaign(campaign_id)
@@ -92,7 +90,7 @@ def get_campaign_session(
     campaign_id: UUID,
     session_id: UUID,
     service: CampaignSessionService = Depends(get_campaign_session_service),
-    _: AuthorizationContext = Depends(_require_campaign_member),
+    _: AuthorizationContext = Depends(_require_campaign_reader),
 ) -> CampaignSessionOutput:
     try:
         return service.get(campaign_id, session_id)
@@ -126,7 +124,7 @@ def get_campaign_session_gm(
     campaign_id: UUID,
     session_id: UUID,
     service: CampaignSessionService = Depends(get_campaign_session_service),
-    _: AuthorizationContext = Depends(_require_campaign_member),
+    _: AuthorizationContext = Depends(_require_campaign_reader),
 ) -> CampaignSessionGMOutput | None:
     try:
         return service.get_gm(campaign_id, session_id)

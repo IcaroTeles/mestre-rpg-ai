@@ -1,12 +1,18 @@
 """Schemas de convites e aceite."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import StrEnum
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.user_engine.user_schemas import normalize_email, normalize_username
+
+
+def _normalize_expires_at(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 class InviteOutput(BaseModel):
@@ -22,6 +28,11 @@ class InviteOutput(BaseModel):
     purpose: str
     campaign_id: UUID | None
 
+    @field_validator("expires_at")
+    @classmethod
+    def normalize_expires_at(cls, value: datetime) -> datetime:
+        return _normalize_expires_at(value)
+
 
 class CreatedInviteOutput(BaseModel):
     invite: InviteOutput
@@ -35,6 +46,11 @@ class CampaignInviteState(StrEnum):
     REVOKED = "revoked"
 
 
+class InvitePurpose(StrEnum):
+    PLAYER = "player"
+    SPECTATOR = "spectator"
+
+
 class CampaignInviteOutput(BaseModel):
     id: UUID
     created_at: datetime
@@ -44,12 +60,27 @@ class CampaignInviteOutput(BaseModel):
     created_by_user_id: UUID
     used_by_user_id: UUID | None
     campaign_id: UUID
+    purpose: InvitePurpose
+    recipient_user_id: UUID | None
     state: CampaignInviteState
+
+    @field_validator("expires_at")
+    @classmethod
+    def normalize_expires_at(cls, value: datetime) -> datetime:
+        return _normalize_expires_at(value)
 
 
 class CreatedCampaignInviteOutput(BaseModel):
     invite: CampaignInviteOutput
     token: str
+
+
+class CreateCampaignSpectatorInvite(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(max_length=320)
+
+    _email_normalizer = field_validator("email")(normalize_email)
 
 
 class AcceptCampaignInviteToken(BaseModel):

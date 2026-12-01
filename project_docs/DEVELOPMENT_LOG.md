@@ -497,3 +497,179 @@
 - Testes direcionados de desativacao, reativacao, limpeza de GM e limite de Players: 9 aprovados, 0 reprovados.
 - `git diff --check` concluido sem erros.
 - Avisos existentes de deprecacao do `starlette.testclient`/`httpx` e reflexao de indices SQLite ocorreram sem falhas associadas.
+
+## Microetapa 2.7.2 - Modelo persistente de espectadores
+
+- **Data:** 2026-11-26
+- **Status:** IMPLEMENTACAO CONCLUIDA
+
+### Implementacao
+
+- Criada a entidade `CampaignSpectator`, independente de `CampaignParticipant`, com estado ativo e timestamps de ingresso/encerramento.
+- A unicidade campanha/usuario preserva o registro revogado e permite reativacao no mesmo registro. FK de campanha usa `CASCADE`; FK de usuario usa `RESTRICT`.
+- Foram adicionados indices para consulta por campanha/estado e por usuario. Nenhum convite, servico, rota ou regra de autorizacao foi alterado.
+
+### Validacao
+
+- Testes direcionados de persistencia, unicidade, revogacao, reativacao, FKs e migração: 7 aprovados, 0 reprovados.
+- Upgrade, downgrade e novo upgrade da migracao foram verificados; `git diff --check` nao encontrou erros.
+- Avisos existentes de reflexao de indices de expressao SQLite ocorreram sem falhas associadas.
+
+## Microetapa 2.7.3 - Convites e vinculos de espectadores
+
+- **Data:** 2026-11-26
+- **Status:** IMPLEMENTACAO CONCLUIDA
+
+### Implementacao
+
+- `UserInvite` aceita os propositos `player` e `spectator`; convites de espectador guardam o ID de uma conta existente e ativa, localizada por e-mail normalizado.
+- Convites de espectador mantem token hash de uso unico, validade padrao de 48 horas, revogacao e bloqueio transacional de pendencias duplicadas ou vinculos ativos.
+- A aceitacao exige usuario ativo e destinatario correspondente; bloqueia Owner/Player ativo da campanha, permite Player de outra campanha e cria/reativa somente `CampaignSpectator`, sem usar `_add_player`.
+- Consumo do token e criacao/reativacao do vinculo ocorrem na mesma transacao. O Owner pode revogar o vinculo ativo, preservando a linha e registrando `ended_at`.
+- A nova migracao reversivel `7b36a4e19c20` adiciona o destinatario e a constraint de proposito sem alterar migracoes anteriores; o downgrade recusa prosseguir se existirem convites ou vinculos de espectador, evitando perda de dados.
+- Nenhuma rota ou guarda de autorizacao foi alterada.
+
+### Validacao
+
+- Testes direcionados de espectadores, migracao e regressao de convites/participantes Player: 53 aprovados, 0 reprovados.
+- `git diff --check` concluido sem erros.
+- Avisos existentes de reflexao de indices SQLite, adaptador datetime do Python 3.12 e deprecacao do `starlette.testclient` ocorreram sem falhas associadas.
+- Na auditoria consolidada, a guarda do downgrade foi ampliada para bloquear tambem a perda de vinculos de espectador sem convite associado; o teste de regressao especifico passou.
+
+## Microetapa 2.7.4.1 - Autorizacao de espectadores
+
+- **Data:** 2026-11-26
+- **Status:** IMPLEMENTACAO CONCLUIDA
+
+### Implementacao
+
+- `AuthorizationService.resolve()` adiciona `SPECTATOR` somente para conta ativa e vinculo ativo na campanha requisitada; Owners, Players e ADMs mantem seus papeis independentes, sem papel GM na resolucao.
+- `require_campaign_read_access` e um guard dedicado a leituras; `require_campaign_roles` continua aceitando somente Owner/Player, sem conceder acesso implicito a ADM.
+- Consultas de campanha e sessao, incluindo a lista de campanhas acessiveis, permitem vinculos ativos de espectador. Operacoes de escrita, auditoria, convites e administracao mantem seus guards atuais de autorizacao.
+- Revogacao e desativacao bloqueiam novas autorizacoes. Nenhuma nova rota HTTP foi criada; foram modificados apenas os guards de autorizacao em rotas `GET` existentes (`GET /api/campaigns`, `GET /api/campaigns/{campaign_id}`, `GET /api/campaigns/{campaign_id}/participants`, `GET /api/campaigns/{campaign_id}/sessions`, `GET /api/campaigns/{campaign_id}/sessions/{session_id}` e `GET /api/campaigns/{campaign_id}/sessions/{session_id}/gm`) para permitir leitura por espectadores autorizados.
+
+### Validacao
+
+- Testes direcionados de autorizacao, campanhas, participantes, ciclo de vida e GM: 27 aprovados, 0 reprovados (executados em SQLite).
+- Os testes cobrem isolamento, vinculo revogado, conta inativa, usuario externo, ADM sem vinculo, leituras autorizadas, escritas negadas e preservacao de Owner/Player/convites Player.
+
+## Microetapa 2.7.5 - Integridade do ciclo de vida dos espectadores
+
+- **Data:** 2026-11-28
+- **Status:** APROVADA APOS AUDITORIA INDEPENDENTE
+
+### Implementacao
+
+- A desativacao de usuario (`UserService.deactivate`) encerra todos os vinculos ativos em `CampaignSpectator` (`is_active=False`, `ended_at`) na mesma transacao da desativacao da conta, preservando registros historicos; a reativacao (`UserService.reactivate`) nao restaura automaticamente os vinculos encerrados.
+- A transicao de Spectator para Player (aceite de convite `player` na mesma campanha) encerra automaticamente o vinculo ativo de espectador na mesma transacao e antes da ativacao do participante (`session.flush()`), evitando estado intermediario persistido com ambos os vinculos ativos.
+- Criacao e aceite de convites Spectator permitem campanhas em `PREPARATION`, `ACTIVE` e `PAUSED` e bloqueiam campanhas em `ENDED` nos servicos (`InviteService`), sem alterar as regras existentes de convites Player.
+- A criacao de convite Spectator recusa destinatario que ja seja Owner ou Player ativo da mesma campanha, antes da persistencia de convite ou evento de auditoria; Player ativo de outra campanha segue elegivel.
+- Rollback integral preserva a consistencia das operacoes em caso de falha.
+
+### Validacao e auditoria
+
+- Testes direcionados e relacionados executados em SQLite: **164 aprovados, 0 falhas, 292 warnings**; `git diff --check` sem erros.
+- Auditoria independente concluiu pela aprovacao tecnica (`APROVADA`), registrando a limitacao de validacao exclusiva em SQLite (PostgreSQL e MySQL nao validados).
+
+## Microetapa 2.7.6 - Cobertura HTTP de autorizacao e isolamento de espectadores
+
+- **Data:** 2026-11-28
+- **Status:** APROVADA TECNICA APOS AUDITORIA COM RESSALVAS
+
+### Implementacao
+
+- Ampliada exclusivamente a cobertura de testes HTTP em `tests/test_authorization.py` e `tests/test_campaign_participants.py`, sem alterar codigo de producao, rotas, modelos ou regras de autorizacao.
+- Testes HTTP cobrem autorizacao de leitura (`require_campaign_read_access()` e rotas reais) para Owner, Player ativo e Spectator ativo; bloqueios de escrita, auditoria, convites, participantes, GM e ciclo de vida para Spectator; isolamento entre campanhas e sessoes; bloqueio para ADM sem vinculo autorizado (mantendo `require_adm`); desativacao e reativacao sem restauracao automatica de vinculo; e protecao dos endpoints de aceite Player contra tokens Spectator, preservando convites Player.
+
+### Validacao e auditoria
+
+- Testes executados em SQLite: **170 aprovados, 0 falhas, 304 warnings**; `git diff --check` sem erros.
+- Auditoria independente: **APROVADA COM RESSALVAS**, seguida de aprovacao tecnica posterior, mantendo registradas como melhorias opcionais (nao bloqueantes e nao classificadas como defeitos confirmados):
+  1. Testar falsificacao de parametros de identidade diretamente no endpoint sintetico de leitura (`/campaigns/{campaign_id}/read`).
+  2. Verificar a persistencia do vinculo no proprio teste HTTP de aceite Player para novo usuario.
+
+## Microetapa 2.7.7 - Consistencia dos eventos de auditoria de convites
+
+- **Data:** 2026-11-28
+- **Status:** APROVADA TECNICA APOS AUDITORIA COM RESSALVAS
+
+### Implementacao
+
+- O evento `invite_revoked` em `InviteService.revoke_campaign_invite()` passou a registrar `invite_id`, `purpose` e `recipient_user_id` com valores obtidos diretamente do convite revogado, sem inferencias (`recipient_user_id` serializado como string quando existente e `None` quando ausente).
+- A revogacao e a criacao do evento de auditoria permanecem na mesma transacao, com rollback integral em falha; operacoes rejeitadas nao geram eventos de revogacao.
+- `InviteService.revoke_invite()` administrativo permaneceu inalterado.
+
+### Validacao e auditoria
+
+- Testes direcionados e relacionados executados em SQLite: **96 aprovados, 0 falhas, 184 warnings**; `git diff --check` sem erros.
+- Auditoria independente: **APROVADA COM RESSALVAS**, seguida de aprovacao tecnica posterior, mantendo registradas como melhorias opcionais (nao bloqueantes e nao classificadas como defeitos confirmados):
+  1. Teste que injete falha especificamente durante a persistencia do evento de auditoria.
+  2. Teste explicito de idempotencia ao repetir a revogacao de um convite ja revogado.
+
+## Microetapa 2.7.8 - Atualizacao documental do bloco 2.7
+
+- **Data:** 2026-11-28
+- **Status:** IMPLEMENTACAO CONCLUIDA; AGUARDA REVISAO TECNICA
+
+### Alteracoes e pendencias do bloco 2.7
+
+- Corrigido o historico da Microetapa 2.7.4.1 (tratamento do achado #4 sobre alteracao dos guards em rotas `GET` existentes) e registradas as microetapas 2.7.5, 2.7.6 e 2.7.7 com seus resultados e ressalvas de auditoria.
+- **Limitacoes preservadas:** todos os resultados de testes informados referem-se exclusivamente a SQLite; PostgreSQL e MySQL nao foram validados.
+- **Pendencias:** o achado #8 (compatibilidade de timezone em comparacoes `DateTime(timezone=True)`) permanece pendente para a Microetapa 2.7.9; a auditoria consolidada final do bloco 2.7 permanece pendente.
+- Melhorias opcionais das auditorias 2.7.5, 2.7.6 e 2.7.7 permanecem registradas apenas como sugestoes nao bloqueantes, sem constituir defeitos confirmados.
+
+## Microetapa 2.7.9 - Consistencia temporal dos convites
+
+- **Data:** 2026-12-01
+- **Status:** IMPLEMENTACAO E VALIDACAO CONCLUIDAS
+
+### Implementacao
+
+- O `UPDATE` condicional de consumo em `InviteService._consume_invite()` usa `synchronize_session=False`, impedindo a avaliacao em Python da comparacao de `expires_at` pelo sincronizador ORM.
+- A condicao continua sendo executada pelo banco e preserva `used_at IS NULL`, `revoked_at IS NULL` e `expires_at > now_utc`; o consumo permanece condicional e atomico.
+- Os schemas `InviteOutput` e `CampaignInviteOutput` normalizam `expires_at` para UTC: datetimes ingenuos sao interpretados como UTC e datetimes conscientes sao convertidos para UTC.
+- A serializacao de `expires_at` fica padronizada em ISO 8601 com indicacao UTC (`Z`).
+- O achado #8 da auditoria consolidada (comparacao temporal inconsistente entre datetimes SQLite ingenuos e UTC conscientes) foi corrigido nesta microetapa.
+
+### Validacao e limitacoes
+
+- Testes direcionados em SQLite: `tests/test_invites.py` com 23 aprovados e `tests/test_spectator_invites.py` com 30 aprovados; total de **53 aprovados, 0 reprovados**.
+- Suite completa: **201 aprovados, 0 reprovados, 0 ignorados**, com 314 warnings.
+- `git diff --check` sem erros na validacao da implementacao.
+- Os warnings sao principalmente de reflexao de indices de expressao SQLite e de deprecacoes de dependencias/adaptador.
+- Validacao executada exclusivamente em SQLite; PostgreSQL e MySQL ainda nao foram validados.
+
+## Microetapa 2.7.10 - Atualizacao documental e fechamento tecnico
+
+- **Data:** 2026-12-01
+- **Status:** CONCLUIDA
+
+### Estado consolidado do bloco 2.7
+
+- As microetapas 2.7.2 a 2.7.10 estao concluidas, preservados os estados, ressalvas e resultados historicos registrados para cada etapa.
+- O achado #8 de timezone foi corrigido na Microetapa 2.7.9.
+- A auditoria consolidada final do bloco 2.7 permanece pendente.
+- A validacao registrada continua restrita a SQLite; nao se declara compatibilidade validada com PostgreSQL ou MySQL.
+
+## Microetapa 2.7.11 - Registro da auditoria consolidada final
+
+- **Data:** 2026-12-01
+- **Status:** AUDITORIA CONCLUIDA; APROVADA COM RESSALVAS
+
+### Resultado da auditoria
+
+- A auditoria consolidada final das microetapas 2.7 foi realizada. Os achados anteriores #1 a #8 foram considerados corrigidos conforme evidencias de implementacao e testes verificadas na auditoria.
+- Nao foram identificados defeitos confirmados que exijam reabertura das microetapas 2.7.2 a 2.7.9.
+- O bloco 2.7 esta tecnicamente encerrado para o escopo implementado e validado em SQLite, com veredito **APROVADA COM RESSALVAS**.
+
+### Novos pontos e limitacoes
+
+- **AUD-2.7-N1 - Risco potencial de concorrencia:** pode haver corrida entre desativacao de usuario e aceite de convite/atribuicao de GM em PostgreSQL ou MySQL. O risco nao foi reproduzido nem confirmado como defeito; SQLite permanece como unico banco validado.
+- **AUD-2.7-N2 - Exposicao HTTP:** os servicos de espectadores ainda nao possuem exposicao HTTP completa. Registrar como limitacao de escopo e requisito futuro da etapa de API.
+- **AUD-2.7-N3 - Historico documental:** o status da Microetapa 2.7.8 “aguarda revisao tecnica” descrevia o estado naquele momento historico e nao representa o estado atual apos as etapas posteriores.
+- PostgreSQL e MySQL nao foram validados; concorrencia multiprocesso tambem nao foi validada. Rotas HTTP completas para espectadores permanecem pendentes de etapa futura.
+
+### Evidencias de testes preservadas
+
+- A suite completa previamente executada apos a Microetapa 2.7.9 registrou **201 aprovados, 0 reprovados, 0 ignorados e 314 warnings**.
+- Esses resultados sao historicos; os testes nao foram reexecutados durante a auditoria consolidada final.

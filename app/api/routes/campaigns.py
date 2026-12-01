@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from app.core.auth_engine.auth_dependencies import get_authenticated_user, require_csrf
 from app.core.auth_engine.auth_schemas import AuthUser
 from app.core.authorization_engine.authorization_dependencies import (
+    require_campaign_read_access,
     require_campaign_roles,
 )
 from app.core.authorization_engine.authorization_types import (
@@ -53,10 +54,7 @@ from app.core.invite_engine.invite_service import (
 
 router = APIRouter(prefix="/api/campaigns", tags=["campaigns"])
 _require_owner = require_campaign_roles(AuthorizationRole.OWNER)
-_require_campaign_member = require_campaign_roles(
-    AuthorizationRole.OWNER,
-    AuthorizationRole.PLAYER,
-)
+_require_campaign_reader = require_campaign_read_access()
 _require_player = require_campaign_roles(AuthorizationRole.PLAYER)
 
 
@@ -144,7 +142,7 @@ def get_campaign(
     campaign_id: UUID,
     service: CampaignService = Depends(get_campaign_service),
     authorization: AuthorizationContext = Depends(
-        _require_campaign_member
+        _require_campaign_reader
     ),
 ) -> CampaignOutput:
     try:
@@ -254,7 +252,7 @@ def list_campaign_participants(
     campaign_id: UUID,
     service: CampaignService = Depends(get_campaign_service),
     authorization: AuthorizationContext = Depends(
-        _require_campaign_member
+        _require_campaign_reader
     ),
 ) -> list[CampaignParticipantOutput]:
     try:

@@ -9,6 +9,7 @@ from app.core.database_models import (
     Campaign,
     CampaignAuditEvent,
     CampaignParticipant,
+    CampaignSpectator,
 )
 
 
@@ -38,12 +39,17 @@ class CampaignRepository:
             CampaignParticipant.user_id == user_id,
             CampaignParticipant.is_active.is_(True),
         )
+        spectator_campaigns = select(CampaignSpectator.campaign_id).where(
+            CampaignSpectator.user_id == user_id,
+            CampaignSpectator.is_active.is_(True),
+        )
         statement = (
             select(Campaign)
             .where(
                 or_(
                     Campaign.owner_user_id == user_id,
                     Campaign.id.in_(participant_campaigns),
+                    Campaign.id.in_(spectator_campaigns),
                 )
             )
             .order_by(Campaign.created_at.desc(), Campaign.id)
@@ -59,6 +65,16 @@ class CampaignRepository:
             )
         )
         return participant_id is not None
+
+    def is_active_spectator(self, campaign_id: UUID, user_id: UUID) -> bool:
+        spectator_id = self.session.scalar(
+            select(CampaignSpectator.id).where(
+                CampaignSpectator.campaign_id == campaign_id,
+                CampaignSpectator.user_id == user_id,
+                CampaignSpectator.is_active.is_(True),
+            )
+        )
+        return spectator_id is not None
 
     def count_all(self) -> int:
         return int(self.session.scalar(select(func.count()).select_from(Campaign)) or 0)

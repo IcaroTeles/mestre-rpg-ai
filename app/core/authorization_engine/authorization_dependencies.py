@@ -66,6 +66,40 @@ def require_campaign_roles(
     return dependency
 
 
+def require_campaign_read_access() -> Callable[..., AuthorizationContext]:
+    allowed_roles = (
+        AuthorizationRole.OWNER,
+        AuthorizationRole.PLAYER,
+        AuthorizationRole.SPECTATOR,
+    )
+
+    def dependency(
+        campaign_id: UUID,
+        user: AuthUser = Depends(get_authenticated_user),
+        service: AuthorizationService = Depends(get_authorization_service),
+    ) -> AuthorizationContext:
+        try:
+            context = service.resolve(user.id, campaign_id)
+        except AuthorizationIdentityError as exc:
+            raise _identity_error_response() from exc
+        except AuthorizationResourceNotFoundError as exc:
+            raise HTTPException(
+                status_code=404,
+                detail="Campanha nao encontrada",
+            ) from exc
+
+        try:
+            context.require_any(*allowed_roles)
+        except AuthorizationDeniedError as exc:
+            raise HTTPException(
+                status_code=403,
+                detail="Operacao nao autorizada",
+            ) from exc
+        return context
+
+    return dependency
+
+
 def require_adm(
     user: AuthUser = Depends(get_authenticated_user),
     service: AuthorizationService = Depends(get_authorization_service),

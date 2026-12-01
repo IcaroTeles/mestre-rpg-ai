@@ -142,3 +142,62 @@ A aplicacao utiliza FastAPI com lifespan, configuracao centralizada, cliente Oll
 - Desativar uma conta encerra todos os vinculos ativos de Player e remove suas designacoes de GM, em uma unica transacao; a vaga de Player fica disponivel e o acesso decorrente desses vinculos e revogado.
 - `ended_at` e `CampaignSession.updated_at` registram as alteracoes. Campanhas, sessoes, propriedade e designacoes de outros usuarios permanecem intactas.
 - A operacao tambem revoga as sessoes de autenticacao da conta. No SQLite, a transacao usa `BEGIN IMMEDIATE`.
+
+## Microetapa 2.7.2 - Persistencia de espectadores
+
+- `CampaignSpectator` armazena vinculo independente de Player, unico por campanha/usuario, com estado ativo, `joined_at` e `ended_at`. Revogar preserva a linha; uma futura reativacao pode reutiliza-la.
+- A FK da campanha usa `CASCADE` e a do usuario usa `RESTRICT`; indices atendem consultas por campanha/estado e por usuario.
+- Esta etapa adiciona somente modelo, migracao e testes; convites, autorizacao, servicos e rotas permanecem inalterados.
+
+## Microetapa 2.7.3 - Convites de espectadores
+
+- `UserInvite` suporta convites `player` e `spectator`; o convite de espectador e dirigido por e-mail normalizado a uma conta existente e ativa, persistindo `recipient_user_id`.
+- A aceitacao exige correspondencia do usuario ativo com o destinatario, verifica o proposito/campanha/token, impede Owner e Player ativo da campanha e aceita Player de outra campanha.
+- A aceitacao cria ou reativa apenas `CampaignSpectator` e consome o token atomicamente, sem criar `CampaignParticipant` ou ocupar vaga Player. Convites pendentes duplicados e vinculos ativos impedem novo convite.
+- Somente Owner pode revogar o vinculo ativo; a linha e mantida com estado inativo e `ended_at`. A migracao `7b36a4e19c20` preserva convites Player e protege downgrade diante de convites ou vinculos de espectador existentes.
+- Nenhuma rota ou guarda foi alterada nesta microetapa.
+
+## Microetapa 2.7.4.1 - Autorizacao de espectadores
+
+- `AuthorizationService.resolve()` reconhece `SPECTATOR` somente para vinculo ativo, conta ativa e campanha solicitada; esse papel nao implica Owner, Player, GM ou ADM.
+- `require_campaign_read_access` permite leitura a Owner, Player ativo ou espectador ativo. Guardas de escrita continuam restritas a Owner/Player, e ADM nao recebe acesso implicito.
+- Listagens e consultas de campanhas/sessoes aceitam espectadores; operacoes de escrita, auditoria, convites e administracao permanecem protegidas conforme as regras de autorizacao. A listagem inclui somente campanhas com vinculo ativo.
+- Revogacao do vinculo ou desativacao da conta bloqueia novas autorizacoes. Nenhuma nova rota HTTP foi criada; foram modificados apenas os guards de autorizacao em rotas `GET` existentes (`GET /api/campaigns`, `GET /api/campaigns/{campaign_id}`, `GET /api/campaigns/{campaign_id}/participants`, `GET /api/campaigns/{campaign_id}/sessions`, `GET /api/campaigns/{campaign_id}/sessions/{session_id}` e `GET /api/campaigns/{campaign_id}/sessions/{session_id}/gm`) para permitir leitura por espectadores autorizados.
+
+## Microetapa 2.7.5 - Integridade do ciclo de vida dos espectadores
+
+- A desativacao de conta (`UserService.deactivate`) encerra todos os vinculos ativos em `CampaignSpectator` (`is_active=False`, `ended_at`) na mesma transacao, preservando o historico; a reativacao (`UserService.reactivate`) nao restaura os vinculos encerrados.
+- A aceitacao de convite Player para a mesma campanha encerra automaticamente o vinculo ativo de espectador na mesma transacao e antes da ativacao do participante, evitando qualquer estado intermediario com ambos ativos.
+- Convites Spectator permitem campanhas em `PREPARATION`, `ACTIVE` e `PAUSED` e bloqueiam campanhas em `ENDED` nos servicos, preservando inalteradas as regras de convites Player.
+- A criacao de convite Spectator recusa Owner e Player ativo da mesma campanha (sem persistencia parcial) e continua permitindo Player ativo de outra campanha.
+- Validacao realizada exclusivamente em SQLite (164 testes aprovados, 0 falhas, 292 warnings; aprovada tecnicamente apos auditoria independente). PostgreSQL e MySQL nao foram validados.
+
+## Microetapa 2.7.6 - Cobertura HTTP de autorizacao e isolamento de espectadores
+
+- Cobertura HTTP ampliada sem alteracoes em producao, rotas ou modelos: testes cobrem leitura por Owner, Player e Spectator (`require_campaign_read_access()` e rotas reais), bloqueios de escrita para Spectator, isolamento entre campanhas e sessoes, bloqueio de ADM sem vinculo (mantendo `require_adm`), desativacao/reativacao sem restauracao de vinculo e rejeicao de tokens Spectator nos endpoints de aceite Player.
+- Validacao em SQLite: 170 testes aprovados, 0 falhas, 304 warnings; auditoria independente aprovada com ressalvas e aprovacao tecnica posterior, registrando melhorias opcionais nao bloqueantes (testar falsificacao de identidade em `/campaigns/{campaign_id}/read` e persistencia do vinculo no teste HTTP de aceite Player para novo usuario).
+
+## Microetapa 2.7.7 - Consistencia dos eventos de auditoria de convites
+
+- O evento `invite_revoked` em `InviteService.revoke_campaign_invite()` registra `invite_id`, `purpose` e `recipient_user_id` com valores reais do convite revogado (`recipient_user_id` como string quando existente e `None` quando ausente), na mesma transacao da revogacao; operacoes rejeitadas nao geram eventos e `revoke_invite()` administrativo permaneceu inalterado.
+- Validacao em SQLite: 96 testes aprovados, 0 falhas, 184 warnings; auditoria independente aprovada com ressalvas e aprovacao tecnica posterior, registrando melhorias opcionais nao bloqueantes (injecao de falha na persistencia do evento de auditoria e teste explicito de idempotencia na repeticao da revogacao).
+
+## Microetapa 2.7.9 - Consistencia temporal dos convites
+
+- `InviteService._consume_invite()` executa o `UPDATE` condicional com `synchronize_session=False`; os filtros `used_at IS NULL`, `revoked_at IS NULL` e `expires_at > now_utc` permanecem no banco, preservando consumo condicional e atomico.
+- `InviteOutput` e `CampaignInviteOutput` normalizam `expires_at` para UTC: datetimes ingenuos sao interpretados como UTC, datetimes conscientes sao convertidos para UTC e a serializacao usa o sufixo `Z`.
+- O achado #8 (comparacao temporal inconsistente entre datetimes SQLite ingenuos e UTC conscientes) foi corrigido.
+- Testes direcionados em SQLite: `tests/test_invites.py` (23 aprovados) e `tests/test_spectator_invites.py` (30 aprovados), total de 53 aprovados e 0 reprovados. Suite completa: 201 aprovados, 0 reprovados, 0 ignorados e 314 warnings.
+- Os warnings sao principalmente de reflexao de indices SQLite e de deprecacoes de dependencias/adaptador. PostgreSQL e MySQL ainda nao foram validados; nao se declara compatibilidade com bancos nao testados.
+
+## Auditoria consolidada final e estado do bloco 2.7 (ate 2.7.11)
+
+- O achado #4 (registro historico da alteracao dos guards em rotas `GET` existentes na 2.7.4.1) foi tratado na Microetapa 2.7.8.
+- A auditoria consolidada final foi realizada com veredito **APROVADA COM RESSALVAS**. Os achados anteriores #1 a #8 foram considerados corrigidos conforme evidencias de implementacao e testes verificadas.
+- As microetapas 2.7.2 a 2.7.11 estao tecnicamente concluidas para o escopo implementado e validado em SQLite, mantendo os status e ressalvas historicos registrados para cada microetapa. Nao foram identificados defeitos confirmados nesse escopo que exijam reabertura das microetapas 2.7.2 a 2.7.9.
+- Todos os resultados de testes do bloco 2.7 referem-se exclusivamente a SQLite; PostgreSQL e MySQL nao foram validados.
+- O achado #8 (comparacao temporal inconsistente entre datetimes SQLite ingenuos e UTC conscientes) foi corrigido na Microetapa 2.7.9.
+- **AUD-2.7-N1:** risco potencial, nao reproduzido nem confirmado como defeito, de concorrencia entre desativacao de usuario e aceite de convite/atribuicao de GM em PostgreSQL ou MySQL. Concorrencia multiprocesso nao foi validada.
+- **AUD-2.7-N2:** a exposicao HTTP completa dos servicos de espectadores permanece como limitacao de escopo e requisito futuro da etapa de API.
+- **AUD-2.7-N3:** o status “aguarda revisao tecnica” da Microetapa 2.7.8 e historico, referente ao estado daquele momento, e nao representa o estado atual.
+- As melhorias opcionais das auditorias 2.7.5, 2.7.6 e 2.7.7 nao constituem defeitos confirmados. A validacao da suite completa permanece como evidencia historica: 201 aprovados, 0 reprovados, 0 ignorados e 314 warnings; os testes nao foram reexecutados durante a auditoria final.

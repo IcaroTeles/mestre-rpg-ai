@@ -16,7 +16,13 @@ from sqlalchemy.exc import OperationalError
 from app.core.auth_engine.auth_service import AuthService
 from app.core.database import DatabaseManager
 from app.core.database_models import User, UserInvite
-from app.core.invite_engine.invite_schemas import AcceptInviteRequest
+from app.core.invite_engine.invite_schemas import (
+    AcceptInviteRequest,
+    CampaignInviteOutput,
+    CampaignInviteState,
+    InviteOutput,
+    InvitePurpose,
+)
 from app.core.invite_engine.invite_service import (
     InviteExpiredError,
     InviteRevokedError,
@@ -510,3 +516,130 @@ def test_migration_invites_upgrade_downgrade_reupgrade(tmp_path):
     assert "user_invites" not in table_names
 
     command.upgrade(config, "head")
+
+
+def test_player_invite_expiration_boundaries_and_explicit_timezones(
+    database,
+    creator,
+    monkeypatch,
+):
+    from app.core.invite_engine import invite_service as invite_service_module
+
+    fixed_now = datetime(2026, 11, 28, 18, 0, 0, tzinfo=timezone.utc)
+    tz_minus_3 = timezone(timedelta(hours=-3))
+    tz_plus_2 = timezone(timedelta(hours=2))
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return fixed_now.replace(tzinfo=None)
+            return fixed_now.astimezone(tz)
+
+    monkeypatch.setattr(invite_service_module, "datetime", FixedDateTime)
+    service = InviteService(database, validity_hours=48)
+
+    # Limite exato: expires_at == now deve expirar
+    boundary = service.create_invite(creator.id, authorized_as_administrator=True)
+    with database.transaction_scope() as session:
+        row = session.get(UserInvite, boundary.invite.id)
+        row.expires_at = fixed_now.astimezone(tz_plus_2)
+
+    with pytest.raises(InviteExpiredError):
+        service.accept_invite(
+            AcceptInviteRequest(
+                token=boundary.token,
+                username="LimiteExato",
+                email="limite@example.com",
+                display_name="Limite Exato",
+                password="SenhaSegura123",
+            )
+        )
+
+    # Expirado por 1 segundo em timezone explicito (+02:00)
+    expired = service.create_invite(creator.id, authorized_as_administrator=True)
+    with database.transaction_scope() as session:
+        row = session.get(UserInvite, expired.invite.id)
+        row.expires_at = (fixed_now - timedelta(seconds=1)).astimezone(tz_plus_2)
+
+    with pytest.raises(InviteExpiredError):
+        service.accept_invite(
+            AcceptInviteRequest(
+                token=expired.token,
+                username="ExpiradoTZ",
+                email="expiradotz@example.com",
+                display_name="Expirado TZ",
+                password="SenhaSegura123",
+            )
+        )
+
+    # Valido com timezone explicito (-03:00), recuperado do SQLite e consumido uma unica vez
+    valid = service.create_invite(creator.id, authorized_as_administrator=True)
+    with database.transaction_scope() as session:
+        row = session.get(UserInvite, valid.invite.id)
+        row.expires_at = (fixed_now + timedelta(minutes=5)).astimezone(tz_minus_3)
+
+    with database.session_scope() as session:
+        stored = session.get(UserInvite, valid.invite.id)
+        assert stored.expires_at == (fixed_now + timedelta(minutes=5)).replace(
+            tzinfo=None
+        )
+
+    accepted_user, _, _ = service.accept_invite(
+        AcceptInviteRequest(
+            token=valid.token,
+            username="ValidoTZ",
+            email="validotz@example.com",
+            display_name="Valido TZ",
+            password="SenhaSegura123",
+        )
+    )
+    assert accepted_user.username == "validotz"
+
+    with pytest.raises(InviteUsedError):
+        service.accept_invite(
+            AcceptInviteRequest(
+                token=valid.token,
+                username="ReusoTZ",
+                email="reusotz@example.com",
+                display_name="Reuso TZ",
+                password="SenhaSegura123",
+            )
+        )
+
+
+@pytest.mark.parametrize("schema", [InviteOutput, CampaignInviteOutput])
+@pytest.mark.parametrize(
+    "expires_at",
+    [
+        datetime(2026, 11, 28, 18, 0, 0),
+        datetime(2026, 11, 28, 15, 0, 0, tzinfo=timezone(timedelta(hours=-3))),
+        datetime(2026, 11, 28, 21, 0, 0, tzinfo=timezone(timedelta(hours=3))),
+    ],
+)
+def test_invite_expiration_serializes_as_utc(schema, expires_at):
+    fixed_utc = datetime(2026, 11, 28, 18, 0, 0, tzinfo=timezone.utc)
+    data = {
+        "id": uuid4(),
+        "created_at": fixed_utc,
+        "expires_at": expires_at,
+        "used_at": None,
+        "revoked_at": None,
+        "created_by_user_id": uuid4(),
+        "used_by_user_id": None,
+    }
+    if schema is InviteOutput:
+        data.update(purpose="player", campaign_id=None)
+    else:
+        data.update(
+            campaign_id=uuid4(),
+            purpose=InvitePurpose.PLAYER,
+            recipient_user_id=None,
+            state=CampaignInviteState.PENDING,
+        )
+
+    output = schema.model_validate(data)
+
+    assert output.expires_at == fixed_utc
+    assert output.expires_at.tzinfo == timezone.utc
+    assert '"expires_at":"2026-11-28T18:00:00Z"' in output.model_dump_json()

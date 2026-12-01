@@ -131,3 +131,14 @@ class CampaignParticipantOutput(BaseModel):
     username: str
     display_name: str
     joined_at: datetime
+
+
+class CampaignSpectatorOutput(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    campaign_id: UUID
+    user_id: UUID
+    is_active: bool
+    joined_at: datetime
+    ended_at: datetime | None

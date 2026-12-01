@@ -3,6 +3,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import func, select
 
+from app.core.authorization_engine.authorization_service import AuthorizationService
 from app.core.campaign_engine.campaign_service import CampaignService
 from app.core.campaign_engine.campaign_types import (
     CampaignDuration,
@@ -14,6 +15,7 @@ from app.core.database_models import (
     CampaignAuditEvent,
     CampaignParticipant,
     CampaignSession,
+    CampaignSpectator,
     User,
 )
 from app.core.invite_engine.invite_schemas import AcceptCampaignInviteToken
@@ -349,3 +351,142 @@ def test_deactivation_rolls_back_all_changes_when_gm_cleanup_fails(
     assert stored_user_is_active is True
     assert player_link_state == (True, None)
     assert stored_gm_user_id == player.id
+
+
+def test_deactivating_user_closes_spectator_links_and_reactivation_does_not_restore(
+    database,
+):
+    from datetime import datetime, timedelta, timezone
+
+    owner_one = create_user(database, "specownerone")
+    owner_two = create_user(database, "specownertwo")
+    owner_three = create_user(database, "specownerthree")
+    target = create_user(database, "spectarget")
+    other_spectator = create_user(database, "otherspectator")
+    campaign_one = create_campaign(database, owner_one, "Spectator One")
+    campaign_two = create_campaign(database, owner_two, "Spectator Two")
+    campaign_historical = create_campaign(database, owner_three, "Spectator Historical")
+    old_ended_at = (datetime.now(timezone.utc) - timedelta(days=2)).replace(tzinfo=None)
+
+    with database.transaction_scope() as session:
+        session.add_all(
+            [
+                CampaignSpectator(
+                    campaign_id=campaign_one.id,
+                    user_id=target.id,
+                    is_active=True,
+                ),
+                CampaignSpectator(
+                    campaign_id=campaign_two.id,
+                    user_id=target.id,
+                    is_active=True,
+                ),
+                CampaignSpectator(
+                    campaign_id=campaign_historical.id,
+                    user_id=target.id,
+                    is_active=False,
+                    joined_at=old_ended_at - timedelta(days=1),
+                    ended_at=old_ended_at,
+                ),
+                CampaignSpectator(
+                    campaign_id=campaign_one.id,
+                    user_id=other_spectator.id,
+                    is_active=True,
+                ),
+            ]
+        )
+
+    UserService(database).deactivate(target.id)
+
+    with database.session_scope() as session:
+        active_target_links = list(
+            session.scalars(
+                select(CampaignSpectator).where(
+                    CampaignSpectator.user_id == target.id,
+                    CampaignSpectator.campaign_id.in_(
+                        [campaign_one.id, campaign_two.id]
+                    ),
+                )
+            )
+        )
+        historical_link = session.scalar(
+            select(CampaignSpectator).where(
+                CampaignSpectator.campaign_id == campaign_historical.id,
+                CampaignSpectator.user_id == target.id,
+            )
+        )
+        other_link = session.scalar(
+            select(CampaignSpectator).where(
+                CampaignSpectator.campaign_id == campaign_one.id,
+                CampaignSpectator.user_id == other_spectator.id,
+            )
+        )
+        closed_states = [(link.is_active, link.ended_at) for link in active_target_links]
+        historical_state = (historical_link.is_active, historical_link.ended_at)
+        other_active = other_link.is_active
+
+    assert len(closed_states) == 2
+    assert all(
+        is_active is False and ended_at is not None
+        for is_active, ended_at in closed_states
+    )
+    assert historical_state == (False, old_ended_at)
+    assert other_active is True
+
+    reactivated = UserService(database).reactivate(target.id)
+    assert reactivated.is_active is True
+    assert (
+        AuthorizationService(database).resolve(target.id, campaign_one.id).roles
+        == frozenset()
+    )
+    assert CampaignService(database).list_accessible(target.id) == []
+    with database.session_scope() as session:
+        persisted = [
+            link.is_active
+            for link in session.scalars(
+                select(CampaignSpectator).where(CampaignSpectator.user_id == target.id)
+            )
+        ]
+    assert persisted == [False, False, False]
+
+
+def test_deactivation_rolls_back_spectator_closure_when_cleanup_fails(
+    database,
+    monkeypatch,
+):
+    owner = create_user(database, "rollbackspecowner")
+    spectator = create_user(database, "rollbackspec")
+    campaign = create_campaign(database, owner, "Rollback Spectator Campaign")
+    with database.transaction_scope() as session:
+        session.add(
+            CampaignSpectator(
+                campaign_id=campaign.id,
+                user_id=spectator.id,
+                is_active=True,
+            )
+        )
+
+    def fail_gm_cleanup(self, user_id, updated_at):
+        raise RuntimeError("simulated spectator rollback failure")
+
+    monkeypatch.setattr(
+        CampaignSessionRepository,
+        "clear_gm_assignments_for_user",
+        fail_gm_cleanup,
+    )
+    with pytest.raises(RuntimeError, match="simulated spectator rollback failure"):
+        UserService(database).deactivate(spectator.id)
+
+    with database.session_scope() as session:
+        stored_user = session.get(User, spectator.id)
+        spectator_link = session.scalar(
+            select(CampaignSpectator).where(
+                CampaignSpectator.campaign_id == campaign.id,
+                CampaignSpectator.user_id == spectator.id,
+            )
+        )
+        stored_user_is_active = stored_user.is_active
+        spectator_state = (spectator_link.is_active, spectator_link.ended_at)
+
+    assert stored_user_is_active is True
+    assert spectator_state == (True, None)

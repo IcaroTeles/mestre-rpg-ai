@@ -8,7 +8,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy import update
 
 from app.core.database import DatabaseManager
-from app.core.database_models import CampaignParticipant, User, UserSession
+from app.core.database_models import (
+    CampaignParticipant,
+    CampaignSpectator,
+    User,
+    UserSession,
+)
 from app.core.session_engine.session_repository import CampaignSessionRepository
 from app.core.user_engine.user_repository import UserRepository
 from app.core.user_engine.user_schemas import (
@@ -176,6 +181,14 @@ class UserService:
                     .where(
                         CampaignParticipant.user_id == user.id,
                         CampaignParticipant.is_active.is_(True),
+                    )
+                    .values(is_active=False, ended_at=now)
+                )
+                session.execute(
+                    update(CampaignSpectator)
+                    .where(
+                        CampaignSpectator.user_id == user.id,
+                        CampaignSpectator.is_active.is_(True),
                     )
                     .values(is_active=False, ended_at=now)
                 )

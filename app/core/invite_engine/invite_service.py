@@ -10,13 +10,17 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.auth_engine.auth_service import AuthService, PasswordValidationError
-from app.core.campaign_engine.campaign_schemas import CampaignParticipantOutput
+from app.core.campaign_engine.campaign_schemas import (
+    CampaignParticipantOutput,
+    CampaignSpectatorOutput,
+)
 from app.core.campaign_engine.campaign_types import CampaignStatus
 from app.core.database import DatabaseManager
 from app.core.database_models import (
     Campaign,
     CampaignAuditEvent,
     CampaignParticipant,
+    CampaignSpectator,
     User,
     UserInvite,
 )
@@ -26,9 +30,11 @@ from app.core.invite_engine.invite_schemas import (
     AcceptInviteRequest,
     CampaignInviteOutput,
     CampaignInviteState,
+    CreateCampaignSpectatorInvite,
     CreatedCampaignInviteOutput,
     CreatedInviteOutput,
     InviteOutput,
+    InvitePurpose,
 )
 from app.core.user_engine.user_service import (
     UserConflictError,
@@ -75,6 +81,14 @@ class InviteCampaignUnavailableError(InviteError):
 
 
 class InviteAlreadyMemberError(InviteError):
+    pass
+
+
+class InvitePendingExistsError(InviteAlreadyMemberError):
+    pass
+
+
+class InviteSpectatorNotFoundError(InviteInvalidError):
     pass
 
 
@@ -195,6 +209,283 @@ class InviteService:
             raise RuntimeError("Convite de campanha retornou formato invalido")
         return created
 
+    def create_spectator_invite(
+        self,
+        campaign_id: UUID,
+        actor_user_id: UUID,
+        recipient_email: str,
+        validity_hours: int | None = None,
+    ) -> CreatedCampaignInviteOutput:
+        try:
+            request = CreateCampaignSpectatorInvite(email=recipient_email)
+        except ValidationError as exc:
+            raise InviteValidationError("E-mail do destinatario invalido") from exc
+
+        duration = validity_hours if validity_hours is not None else self.validity_hours
+        if duration < 1 or duration > 24 * 30:
+            raise InviteValidationError("Validade invalida")
+
+        now = datetime.now(timezone.utc)
+        token = secrets.token_urlsafe(32)
+        with self.database.transaction_scope(
+            immediate=self.database.engine.dialect.name == "sqlite"
+        ) as session:
+            campaign = session.scalar(
+                select(Campaign)
+                .where(Campaign.id == campaign_id)
+                .with_for_update()
+            )
+            self._require_campaign_owner(campaign, actor_user_id)
+            if campaign.status == CampaignStatus.ENDED:
+                raise InviteCampaignUnavailableError(
+                    "Campanha encerrada nao aceita convites de espectador"
+                )
+
+            creator = session.get(User, actor_user_id)
+            if creator is None or not creator.is_active:
+                raise InviteUnauthorizedError("Criador nao autorizado")
+            recipient = session.scalar(
+                select(User)
+                .where(func.lower(User.email) == request.email)
+                .with_for_update()
+            )
+            if recipient is None or not recipient.is_active:
+                raise InviteInvalidError("Destinatario indisponivel")
+            if recipient.id == campaign.owner_user_id:
+                raise InviteUnauthorizedError(
+                    "Owner nao pode ser convidado como espectador"
+                )
+            active_player_id = session.scalar(
+                select(CampaignParticipant.id)
+                .where(
+                    CampaignParticipant.campaign_id == campaign_id,
+                    CampaignParticipant.user_id == recipient.id,
+                    CampaignParticipant.is_active.is_(True),
+                )
+                .with_for_update()
+            )
+            if active_player_id is not None:
+                raise InviteAlreadyMemberError(
+                    "Player ativo nao pode ser convidado como espectador"
+                )
+
+            spectator = session.scalar(
+                select(CampaignSpectator)
+                .where(
+                    CampaignSpectator.campaign_id == campaign_id,
+                    CampaignSpectator.user_id == recipient.id,
+                )
+                .with_for_update()
+            )
+            if spectator is not None and spectator.is_active:
+                raise InviteAlreadyMemberError(
+                    "Usuario ja e espectador da campanha"
+                )
+
+            pending_invite = session.scalar(
+                select(UserInvite)
+                .where(
+                    UserInvite.campaign_id == campaign_id,
+                    UserInvite.recipient_user_id == recipient.id,
+                    UserInvite.purpose == InvitePurpose.SPECTATOR.value,
+                    UserInvite.used_at.is_(None),
+                    UserInvite.revoked_at.is_(None),
+                    UserInvite.expires_at > now,
+                )
+            )
+            if pending_invite is not None:
+                raise InvitePendingExistsError(
+                    "Ja existe convite pendente para este espectador"
+                )
+
+            invite = UserInvite(
+                id=uuid4(),
+                token_hash=self.hash_token(token),
+                created_at=now,
+                expires_at=now + timedelta(hours=duration),
+                used_at=None,
+                revoked_at=None,
+                created_by_user_id=actor_user_id,
+                used_by_user_id=None,
+                recipient_user_id=recipient.id,
+                purpose=InvitePurpose.SPECTATOR.value,
+                campaign_id=campaign_id,
+            )
+            InviteRepository(session).add(invite)
+            session.add(
+                CampaignAuditEvent(
+                    id=uuid4(),
+                    campaign_id=campaign_id,
+                    actor_user_id=actor_user_id,
+                    action="spectator_invite_created",
+                    details={
+                        "invite_id": str(invite.id),
+                        "recipient_user_id": str(recipient.id),
+                    },
+                )
+            )
+            session.flush()
+            return CreatedCampaignInviteOutput(
+                invite=self._campaign_invite_output(invite, now),
+                token=token,
+            )
+
+    def accept_spectator_invite_for_user(
+        self,
+        campaign_id: UUID,
+        actor_user_id: UUID,
+        data: AcceptCampaignInviteToken,
+    ) -> CampaignSpectatorOutput:
+        try:
+            data = AcceptCampaignInviteToken.model_validate(data.model_dump())
+        except ValidationError as exc:
+            raise InviteValidationError("Token de convite invalido") from exc
+
+        now = datetime.now(timezone.utc)
+        with self.database.transaction_scope(
+            immediate=self.database.engine.dialect.name == "sqlite"
+        ) as session:
+            user = session.get(User, actor_user_id)
+            if user is None or not user.is_active:
+                raise InviteUnauthorizedError("Usuario nao autorizado")
+
+            invite = self._get_usable_invite(
+                session,
+                self.hash_token(data.token),
+                now,
+            )
+            if invite.purpose != InvitePurpose.SPECTATOR.value:
+                raise InviteInvalidError("Convite de espectador invalido")
+            if invite.campaign_id != campaign_id:
+                raise InviteInvalidError("Convite invalido")
+            if invite.recipient_user_id != actor_user_id:
+                raise InviteUnauthorizedError("Convite destinado a outro usuario")
+
+            campaign = session.scalar(
+                select(Campaign)
+                .where(Campaign.id == campaign_id)
+                .with_for_update()
+            )
+            if campaign is None:
+                raise InviteInvalidError("Campanha inexistente")
+            if campaign.status == CampaignStatus.ENDED:
+                raise InviteCampaignUnavailableError(
+                    "Campanha encerrada nao aceita espectadores"
+                )
+            if campaign.owner_user_id == actor_user_id:
+                raise InviteUnauthorizedError(
+                    "Owner nao pode aceitar convite de espectador"
+                )
+            active_player_id = session.scalar(
+                select(CampaignParticipant.id)
+                .where(
+                    CampaignParticipant.campaign_id == campaign_id,
+                    CampaignParticipant.user_id == actor_user_id,
+                    CampaignParticipant.is_active.is_(True),
+                )
+                .with_for_update()
+            )
+            if active_player_id is not None:
+                raise InviteAlreadyMemberError(
+                    "Player ativo nao pode aceitar convite de espectador"
+                )
+
+            spectator = session.scalar(
+                select(CampaignSpectator)
+                .where(
+                    CampaignSpectator.campaign_id == campaign_id,
+                    CampaignSpectator.user_id == actor_user_id,
+                )
+                .with_for_update()
+            )
+            if spectator is not None and spectator.is_active:
+                raise InviteAlreadyMemberError(
+                    "Usuario ja e espectador da campanha"
+                )
+            if spectator is None:
+                spectator = CampaignSpectator(
+                    id=uuid4(),
+                    campaign_id=campaign_id,
+                    user_id=actor_user_id,
+                    is_active=True,
+                    joined_at=now,
+                    ended_at=None,
+                )
+                session.add(spectator)
+            else:
+                spectator.is_active = True
+                spectator.joined_at = now
+                spectator.ended_at = None
+
+            self._consume_invite(
+                session,
+                invite,
+                actor_user_id,
+                now,
+            )
+            session.add(
+                CampaignAuditEvent(
+                    id=uuid4(),
+                    campaign_id=campaign_id,
+                    actor_user_id=actor_user_id,
+                    action="spectator_invite_accepted",
+                    details={
+                        "invite_id": str(invite.id),
+                        "spectator_user_id": str(actor_user_id),
+                    },
+                )
+            )
+            session.flush()
+            return CampaignSpectatorOutput.model_validate(spectator)
+
+    def revoke_campaign_spectator(
+        self,
+        campaign_id: UUID,
+        spectator_user_id: UUID,
+        actor_user_id: UUID,
+    ) -> CampaignSpectatorOutput:
+        now = datetime.now(timezone.utc)
+        with self.database.transaction_scope(
+            immediate=self.database.engine.dialect.name == "sqlite"
+        ) as session:
+            campaign = session.scalar(
+                select(Campaign)
+                .where(Campaign.id == campaign_id)
+                .with_for_update()
+            )
+            self._require_campaign_owner(campaign, actor_user_id)
+
+            creator = session.get(User, actor_user_id)
+            if creator is None or not creator.is_active:
+                raise InviteUnauthorizedError("Usuario nao autorizado")
+            spectator = session.scalar(
+                select(CampaignSpectator)
+                .where(
+                    CampaignSpectator.campaign_id == campaign_id,
+                    CampaignSpectator.user_id == spectator_user_id,
+                    CampaignSpectator.is_active.is_(True),
+                )
+                .with_for_update()
+            )
+            if spectator is None:
+                raise InviteSpectatorNotFoundError(
+                    "Espectador inexistente ou inativo"
+                )
+
+            spectator.is_active = False
+            spectator.ended_at = now
+            session.add(
+                CampaignAuditEvent(
+                    id=uuid4(),
+                    campaign_id=campaign_id,
+                    actor_user_id=actor_user_id,
+                    action="spectator_access_revoked",
+                    details={"spectator_user_id": str(spectator_user_id)},
+                )
+            )
+            session.flush()
+            return CampaignSpectatorOutput.model_validate(spectator)
+
     def revoke_invite(
         self,
         invite_id: UUID,
@@ -266,7 +557,15 @@ class InviteService:
                         campaign_id=campaign_id,
                         actor_user_id=actor_user_id,
                         action="invite_revoked",
-                        details={"invite_id": str(invite.id)},
+                        details={
+                            "invite_id": str(invite.id),
+                            "purpose": invite.purpose,
+                            "recipient_user_id": (
+                                str(invite.recipient_user_id)
+                                if invite.recipient_user_id is not None
+                                else None
+                            ),
+                        },
                     )
                 )
                 session.flush()
@@ -282,13 +581,14 @@ class InviteService:
             raise InviteValidationError("Dados de cadastro invalidos") from exc
 
         now = datetime.now(timezone.utc)
-        now_for_sqlite = now.replace(tzinfo=None)
         token_hash = self.hash_token(data.token)
 
         with self.database.transaction_scope(
             immediate=self.database.engine.dialect.name == "sqlite"
         ) as session:
             invite = self._get_usable_invite(session, token_hash, now)
+            if invite.purpose != InvitePurpose.PLAYER.value:
+                raise InviteInvalidError("Convite invalido")
             self._campaign_for_join(session, invite, None)
 
             try:
@@ -329,7 +629,7 @@ class InviteService:
                     now,
                 )
                 self._add_acceptance_audit(session, campaign.id, user.id, invite.id)
-            self._consume_invite(session, invite, user.id, now, now_for_sqlite)
+            self._consume_invite(session, invite, user.id, now)
 
             session.flush()
             output = UserOutput.model_validate(user)
@@ -349,7 +649,6 @@ class InviteService:
             raise InviteValidationError("Token de convite invalido") from exc
 
         now = datetime.now(timezone.utc)
-        now_for_sqlite = now.replace(tzinfo=None)
         with self.database.transaction_scope(
             immediate=self.database.engine.dialect.name == "sqlite"
         ) as session:
@@ -362,6 +661,8 @@ class InviteService:
                 now,
             )
             if invite.campaign_id != campaign_id:
+                raise InviteInvalidError("Convite invalido")
+            if invite.purpose != InvitePurpose.PLAYER.value:
                 raise InviteInvalidError("Convite invalido")
             campaign, participant = self._campaign_for_join(
                 session,
@@ -388,7 +689,6 @@ class InviteService:
                 invite,
                 actor_user_id,
                 now,
-                now_for_sqlite,
             )
             session.flush()
             return CampaignParticipantOutput(
@@ -410,18 +710,24 @@ class InviteService:
         return campaign
 
     @staticmethod
+    def _ensure_utc(value: datetime) -> datetime:
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+    @classmethod
     def _campaign_invite_output(
+        cls,
         invite: UserInvite,
         now: datetime,
     ) -> CampaignInviteOutput:
-        expires_at = invite.expires_at
-        if expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        now_utc = cls._ensure_utc(now)
+        expires_at = cls._ensure_utc(invite.expires_at)
         if invite.used_at is not None:
             state = CampaignInviteState.ACCEPTED
         elif invite.revoked_at is not None:
             state = CampaignInviteState.REVOKED
-        elif expires_at <= now:
+        elif expires_at <= now_utc:
             state = CampaignInviteState.EXPIRED
         else:
             state = CampaignInviteState.PENDING
@@ -436,11 +742,14 @@ class InviteService:
             created_by_user_id=invite.created_by_user_id,
             used_by_user_id=invite.used_by_user_id,
             campaign_id=invite.campaign_id,
+            purpose=InvitePurpose(invite.purpose),
+            recipient_user_id=invite.recipient_user_id,
             state=state,
         )
 
-    @staticmethod
+    @classmethod
     def _get_usable_invite(
+        cls,
         session: Session,
         token_hash: str,
         now: datetime,
@@ -456,10 +765,9 @@ class InviteService:
             raise InviteRevokedError("Convite revogado")
         if invite.used_at is not None:
             raise InviteUsedError("Convite ja utilizado")
-        expires_at = invite.expires_at
-        if expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=timezone.utc)
-        if expires_at <= now:
+        now_utc = cls._ensure_utc(now)
+        expires_at = cls._ensure_utc(invite.expires_at)
+        if expires_at <= now_utc:
             raise InviteExpiredError("Convite expirado")
         return invite
 
@@ -512,13 +820,36 @@ class InviteService:
         return campaign, participant
 
     @staticmethod
+    def _close_active_spectator(
+        session: Session,
+        campaign_id: UUID,
+        user_id: UUID,
+        now: datetime,
+    ) -> None:
+        spectator = session.scalar(
+            select(CampaignSpectator)
+            .where(
+                CampaignSpectator.campaign_id == campaign_id,
+                CampaignSpectator.user_id == user_id,
+                CampaignSpectator.is_active.is_(True),
+            )
+            .with_for_update()
+        )
+        if spectator is not None:
+            spectator.is_active = False
+            spectator.ended_at = now
+            session.flush()
+
+    @classmethod
     def _add_player(
+        cls,
         session: Session,
         campaign: Campaign,
         participant: CampaignParticipant | None,
         user_id: UUID,
         now: datetime,
     ) -> CampaignParticipant:
+        cls._close_active_spectator(session, campaign.id, user_id, now)
         if participant is None:
             participant = CampaignParticipant(
                 id=uuid4(),
@@ -556,26 +887,28 @@ class InviteService:
             )
         )
 
-    @staticmethod
+    @classmethod
     def _consume_invite(
+        cls,
         session: Session,
         invite: UserInvite,
         user_id: UUID,
         now: datetime,
-        now_for_sqlite: datetime,
     ) -> None:
+        now_utc = cls._ensure_utc(now)
         result = session.execute(
             update(UserInvite)
             .where(
                 UserInvite.id == invite.id,
                 UserInvite.used_at.is_(None),
                 UserInvite.revoked_at.is_(None),
-                UserInvite.expires_at > now_for_sqlite,
+                UserInvite.expires_at > now_utc,
             )
             .values(
-                used_at=now,
+                used_at=now_utc,
                 used_by_user_id=user_id,
             )
+            .execution_options(synchronize_session=False)
         )
         if result.rowcount != 1:
             raise InviteUsedError("Convite ja utilizado")

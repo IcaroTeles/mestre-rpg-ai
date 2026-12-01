@@ -42,6 +42,8 @@ class AuthorizationService:
                     roles.add(AuthorizationRole.OWNER)
                 if campaign_repository.is_active_participant(campaign.id, user.id):
                     roles.add(AuthorizationRole.PLAYER)
+                if campaign_repository.is_active_spectator(campaign.id, user.id):
+                    roles.add(AuthorizationRole.SPECTATOR)
 
             return AuthorizationContext(
                 user_id=user.id,

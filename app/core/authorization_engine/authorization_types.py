@@ -9,6 +9,7 @@ class AuthorizationRole(StrEnum):
     ADM = "adm"
     OWNER = "owner"
     PLAYER = "player"
+    SPECTATOR = "spectator"
 
 
 class AuthorizationError(Exception):
