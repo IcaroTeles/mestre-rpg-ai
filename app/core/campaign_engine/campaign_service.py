@@ -14,6 +14,7 @@ from app.core.campaign_engine.campaign_schemas import (
     CampaignCreate,
     CampaignOutput,
     CampaignParticipantOutput,
+    CampaignSpectatorOutput,
     CampaignUpdate,
 )
 from app.core.campaign_engine.campaign_types import CampaignStatus
@@ -188,6 +189,24 @@ class CampaignService:
                     joined_at=joined_at,
                 )
                 for user, joined_at in rows
+            ]
+
+    def list_spectators(
+        self,
+        actor_user_id: UUID,
+        campaign_id: UUID,
+    ) -> list[CampaignSpectatorOutput]:
+        with self.database.session_scope() as session:
+            repository = CampaignRepository(session)
+            campaign = self._require_access(
+                repository.get_by_id(campaign_id),
+                actor_user_id,
+                repository,
+            )
+            spectators = repository.list_active_spectators(campaign.id)
+            return [
+                CampaignSpectatorOutput.model_validate(spectator)
+                for spectator in spectators
             ]
 
     def remove_participant(

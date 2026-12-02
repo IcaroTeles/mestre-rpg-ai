@@ -19,6 +19,7 @@ from app.core.campaign_engine.campaign_schemas import (
     CampaignCreate,
     CampaignOutput,
     CampaignParticipantOutput,
+    CampaignSpectatorOutput,
     CampaignUpdate,
 )
 from app.core.campaign_engine.campaign_service import (
@@ -35,6 +36,7 @@ from app.core.campaign_engine.campaign_service import (
 from app.core.invite_engine.invite_schemas import (
     AcceptCampaignInviteToken,
     CampaignInviteOutput,
+    CreateCampaignSpectatorInvite,
     CreatedCampaignInviteOutput,
 )
 from app.core.invite_engine.invite_service import (
@@ -261,6 +263,21 @@ def list_campaign_participants(
         raise campaign_error_response(exc) from exc
 
 
+@router.get(
+    "/{campaign_id}/spectators",
+    response_model=list[CampaignSpectatorOutput],
+)
+def list_campaign_spectators(
+    campaign_id: UUID,
+    service: CampaignService = Depends(get_campaign_service),
+    authorization: AuthorizationContext = Depends(_require_campaign_reader),
+) -> list[CampaignSpectatorOutput]:
+    try:
+        return service.list_spectators(authorization.user_id, campaign_id)
+    except CampaignError as exc:
+        raise campaign_error_response(exc) from exc
+
+
 @router.delete(
     "/{campaign_id}/participants/me",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -334,6 +351,49 @@ def create_campaign_invite(
         return service.create_campaign_invite(
             campaign_id,
             authorization.user_id,
+        )
+    except InviteError as exc:
+        raise invite_error_response(exc) from exc
+
+
+@router.post(
+    "/{campaign_id}/spectator-invites",
+    response_model=CreatedCampaignInviteOutput,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_campaign_spectator_invite(
+    campaign_id: UUID,
+    data: CreateCampaignSpectatorInvite,
+    service: InviteService = Depends(get_invite_service),
+    authorization: AuthorizationContext = Depends(_require_owner),
+    _: None = Depends(require_csrf),
+) -> CreatedCampaignInviteOutput:
+    try:
+        return service.create_spectator_invite(
+            campaign_id,
+            authorization.user_id,
+            data.email,
+        )
+    except InviteError as exc:
+        raise invite_error_response(exc) from exc
+
+
+@router.post(
+    "/{campaign_id}/spectator-invites/accept",
+    response_model=CampaignSpectatorOutput,
+)
+def accept_campaign_spectator_invite(
+    campaign_id: UUID,
+    data: AcceptCampaignInviteToken,
+    service: InviteService = Depends(get_invite_service),
+    user: AuthUser = Depends(get_authenticated_user),
+    _: None = Depends(require_csrf),
+) -> CampaignSpectatorOutput:
+    try:
+        return service.accept_spectator_invite_for_user(
+            campaign_id,
+            user.id,
+            data,
         )
     except InviteError as exc:
         raise invite_error_response(exc) from exc

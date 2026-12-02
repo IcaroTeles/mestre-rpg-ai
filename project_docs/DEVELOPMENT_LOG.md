@@ -673,3 +673,24 @@
 
 - A suite completa previamente executada apos a Microetapa 2.7.9 registrou **201 aprovados, 0 reprovados, 0 ignorados e 314 warnings**.
 - Esses resultados sao historicos; os testes nao foram reexecutados durante a auditoria consolidada final.
+
+## Microetapa 2.8 - API HTTP de espectadores
+
+- **Data:** 2026-12-02
+- **Status:** CONCLUIDA; REVISAO TECNICA APROVADA
+
+### Implementacao
+
+- A API permite ao Owner criar convite de espectador em `POST /api/campaigns/{campaign_id}/spectator-invites`; o aceite autenticado usa `POST /api/campaigns/{campaign_id}/spectator-invites/accept`.
+- A revogacao de convite de espectador reutiliza a rota generica existente `DELETE /api/campaigns/{campaign_id}/invites/{invite_id}`.
+- `GET /api/campaigns/{campaign_id}/spectators` lista espectadores com vinculo ativo, isolando a consulta pela campanha solicitada.
+- As operacoes usam autenticacao e autorizacao existentes; mutacoes exigem CSRF. A listagem permite leitura conforme os papeis autorizados de Owner, Player e Spectator.
+- A implementacao reutiliza os servicos existentes, preservando transacoes e auditoria. Nao foi criado endpoint HTTP para revogar um vinculo Spectator ativo; isso permanece fora do escopo desta microetapa.
+- Arquivos de implementacao alterados: `campaigns.py`, `campaign_repository.py`, `campaign_service.py` e `test_campaign_participants.py`.
+
+### Validacao e revisao tecnica
+
+- Validacao registrada: **55 aprovados, 0 reprovados, 112 warnings**. A suite completa nao foi executada; estes numeros nao representam aprovacao da suite completa.
+- Revisao tecnica final: **APROVADA**, sem defeitos confirmados. Os tres testes direcionados para criacao de convite, aceite e listagem de espectadores passaram.
+- Melhorias opcionais: adicionar testes explicitos para Player e Spectator tentando criar convite e para usuario anonimo tentando listar espectadores.
+- Nao se declara suporte validado a PostgreSQL ou MySQL.

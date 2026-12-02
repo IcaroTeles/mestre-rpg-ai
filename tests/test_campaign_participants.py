@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from threading import Barrier
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from alembic import command
@@ -994,3 +995,353 @@ def test_http_spectator_invite_cannot_be_accepted_through_player_endpoints(
                 CampaignParticipant.user_id == recipient.id,
             )
         ) is None
+
+
+def test_http_create_spectator_invite_requires_owner_and_csrf(app_database, owner):
+    database = app_database
+    campaign = create_campaign(database, owner)
+    recipient = create_user(database, "httprecipient")
+    outsider = create_user(database, "httpoutsider")
+    auth = AuthService(database)
+    auth.set_password(owner.id, "SenhaSegura123")
+    auth.set_password(outsider.id, "SenhaSegura123")
+
+    url = f"/api/campaigns/{campaign.id}/spectator-invites"
+    payload = {"email": recipient.email}
+    with TestClient(app) as client:
+        assert (
+            client.post(
+                url,
+                headers={"Origin": ORIGIN},
+                json=payload,
+            ).status_code
+            == 401
+        )
+
+        outsider_headers = login(client, "httpoutsider")
+        assert client.post(
+            url,
+            headers=outsider_headers,
+            json=payload,
+        ).status_code == 403
+
+        owner_headers = login(client, "owner")
+        without_csrf = {
+            key: value
+            for key, value in owner_headers.items()
+            if key != "X-CSRF-Token"
+        }
+        assert client.post(
+            url,
+            headers=without_csrf,
+            json=payload,
+        ).status_code == 403
+
+        response = client.post(url, headers=owner_headers, json=payload)
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["invite"]["purpose"] == "spectator"
+    assert body["invite"]["recipient_user_id"] == str(recipient.id)
+    assert body["token"]
+
+
+def test_http_revoke_spectator_invite_uses_generic_route_and_audits(
+    app_database,
+    owner,
+):
+    database = app_database
+    campaign = create_campaign(database, owner)
+    other_owner = create_user(database, "revokehttpotherowner")
+    other_campaign = create_campaign(database, other_owner)
+    recipient = create_user(database, "revokablehttprecipient")
+    used_recipient = create_user(database, "usedhttprecipient")
+    auth = AuthService(database)
+    auth.set_password(owner.id, "SenhaSegura123")
+    auth.set_password(other_owner.id, "SenhaSegura123")
+
+    invites = InviteService(database)
+    revokable = invites.create_spectator_invite(
+        campaign.id,
+        owner.id,
+        recipient.email,
+    )
+    used = invites.create_spectator_invite(
+        campaign.id,
+        owner.id,
+        used_recipient.email,
+    )
+    invites.accept_spectator_invite_for_user(
+        campaign.id,
+        used_recipient.id,
+        AcceptCampaignInviteToken(token=used.token),
+    )
+
+    with TestClient(app) as client:
+        owner_headers = login(client, "owner")
+        other_owner_headers = login(client, "revokehttpotherowner")
+        url = f"/api/campaigns/{campaign.id}/invites/{revokable.invite.id}"
+
+        without_csrf = {
+            key: value
+            for key, value in owner_headers.items()
+            if key != "X-CSRF-Token"
+        }
+        assert client.delete(url, headers=without_csrf).status_code == 403
+        assert client.delete(
+            url,
+            headers=other_owner_headers,
+        ).status_code == 403
+        assert client.delete(
+            f"/api/campaigns/{other_campaign.id}/invites/{revokable.invite.id}",
+            headers=login(client, "revokehttpotherowner"),
+        ).status_code == 404
+        owner_headers = login(client, "owner")
+        assert client.delete(
+            f"/api/campaigns/{campaign.id}/invites/{uuid4()}",
+            headers=owner_headers,
+        ).status_code == 404
+        assert client.delete(
+            f"/api/campaigns/{campaign.id}/invites/{used.invite.id}",
+            headers=owner_headers,
+        ).status_code == 409
+
+        response = client.delete(url, headers=owner_headers)
+
+    assert response.status_code == 200
+    assert response.json()["purpose"] == "spectator"
+    assert response.json()["state"] == "revoked"
+    with database.session_scope() as session:
+        event = session.scalar(
+            select(CampaignAuditEvent).where(
+                CampaignAuditEvent.campaign_id == campaign.id,
+                CampaignAuditEvent.action == "invite_revoked",
+            )
+        )
+        assert event.details == {
+            "invite_id": str(revokable.invite.id),
+            "purpose": "spectator",
+            "recipient_user_id": str(recipient.id),
+        }
+
+
+def test_http_accept_spectator_invite_enforces_recipient_csrf_and_state(
+    app_database,
+    owner,
+):
+    database = app_database
+    campaign = create_campaign(database, owner)
+    ended_campaign = create_campaign(database, owner)
+    recipient = create_user(database, "accepthttprecipient")
+    wrong_user = create_user(database, "accepthttpwronguser")
+    player_user = create_user(database, "accepthttpplayer")
+    ended_recipient = create_user(database, "accepthttpended")
+    expired_recipient = create_user(database, "accepthttpexpired")
+    revoked_recipient = create_user(database, "accepthttprevoked")
+
+    auth = AuthService(database)
+    for user in (
+        owner,
+        recipient,
+        wrong_user,
+        player_user,
+        ended_recipient,
+        expired_recipient,
+        revoked_recipient,
+    ):
+        auth.set_password(user.id, "SenhaSegura123")
+
+    invites = InviteService(database)
+    valid = invites.create_spectator_invite(
+        campaign.id,
+        owner.id,
+        recipient.email,
+    )
+    ended = invites.create_spectator_invite(
+        ended_campaign.id,
+        owner.id,
+        ended_recipient.email,
+    )
+    expired = invites.create_spectator_invite(
+        campaign.id,
+        owner.id,
+        expired_recipient.email,
+    )
+    revoked = invites.create_spectator_invite(
+        campaign.id,
+        owner.id,
+        revoked_recipient.email,
+    )
+    player_invite = invites.create_campaign_invite(campaign.id, owner.id)
+    with database.transaction_scope() as session:
+        session.get(UserInvite, expired.invite.id).expires_at = (
+            datetime.now(timezone.utc) - timedelta(minutes=1)
+        )
+    invites.revoke_campaign_invite(campaign.id, revoked.invite.id, owner.id)
+    CampaignService(database).transition(owner.id, ended_campaign.id, "end")
+
+    with TestClient(app) as client:
+        valid_url = f"/api/campaigns/{campaign.id}/spectator-invites/accept"
+        valid_payload = {"token": valid.token}
+        assert client.post(
+            valid_url,
+            headers={"Origin": ORIGIN},
+            json=valid_payload,
+        ).status_code == 401
+
+        wrong_headers = login(client, "accepthttpwronguser")
+        assert client.post(
+            valid_url,
+            headers=wrong_headers,
+            json=valid_payload,
+        ).status_code == 403
+
+        recipient_headers = login(client, "accepthttprecipient")
+        without_csrf = {
+            key: value
+            for key, value in recipient_headers.items()
+            if key != "X-CSRF-Token"
+        }
+        assert client.post(
+            valid_url,
+            headers=without_csrf,
+            json=valid_payload,
+        ).status_code == 403
+
+        accepted = client.post(
+            valid_url,
+            headers=recipient_headers,
+            json=valid_payload,
+        )
+        assert accepted.status_code == 200
+        assert accepted.json()["user_id"] == str(recipient.id)
+        assert accepted.json()["is_active"] is True
+        assert client.post(
+            valid_url,
+            headers=recipient_headers,
+            json=valid_payload,
+        ).status_code == 409
+
+        player_response = client.post(
+            valid_url,
+            headers=login(client, "accepthttpplayer"),
+            json={"token": player_invite.token},
+        )
+        assert player_response.status_code == 404
+
+        ended_response = client.post(
+            f"/api/campaigns/{ended_campaign.id}/spectator-invites/accept",
+            headers=login(client, "accepthttpended"),
+            json={"token": ended.token},
+        )
+        assert ended_response.status_code == 409
+
+        expired_response = client.post(
+            valid_url,
+            headers=login(client, "accepthttpexpired"),
+            json={"token": expired.token},
+        )
+        assert expired_response.status_code == 400
+
+        revoked_response = client.post(
+            valid_url,
+            headers=login(client, "accepthttprevoked"),
+            json={"token": revoked.token},
+        )
+        assert revoked_response.status_code == 400
+
+    with database.session_scope() as session:
+        assert session.get(UserInvite, valid.invite.id).used_at is not None
+        assert session.get(UserInvite, expired.invite.id).used_at is None
+        assert session.get(UserInvite, revoked.invite.id).used_at is None
+        assert session.scalar(
+            select(CampaignSpectator).where(
+                CampaignSpectator.campaign_id == campaign.id,
+                CampaignSpectator.user_id == recipient.id,
+            )
+        ).is_active is True
+        assert session.scalar(
+            select(CampaignSpectator).where(
+                CampaignSpectator.campaign_id == campaign.id,
+                CampaignSpectator.user_id == wrong_user.id,
+            )
+        ) is None
+
+
+def test_http_list_campaign_spectators_is_active_and_campaign_scoped(
+    app_database,
+    owner,
+):
+    database = app_database
+    campaign = create_campaign(database, owner)
+    other_owner = create_user(database, "listotherowner")
+    other_campaign = create_campaign(database, other_owner)
+    player = create_user(database, "listspectatorplayer")
+    spectator = create_user(database, "listspectator")
+    inactive_spectator = create_user(database, "listinactivespectator")
+    other_spectator = create_user(database, "listotherspectator")
+    outsider = create_user(database, "listspectatoroutsider")
+    auth = AuthService(database)
+    for user in (
+        owner,
+        other_owner,
+        player,
+        spectator,
+        other_spectator,
+        outsider,
+    ):
+        auth.set_password(user.id, "SenhaSegura123")
+
+    with database.transaction_scope() as session:
+        session.add(
+            CampaignParticipant(
+                campaign_id=campaign.id,
+                user_id=player.id,
+                is_active=True,
+            )
+        )
+        session.add_all(
+            [
+                CampaignSpectator(
+                    campaign_id=campaign.id,
+                    user_id=spectator.id,
+                    is_active=True,
+                ),
+                CampaignSpectator(
+                    campaign_id=campaign.id,
+                    user_id=inactive_spectator.id,
+                    is_active=False,
+                ),
+                CampaignSpectator(
+                    campaign_id=other_campaign.id,
+                    user_id=other_spectator.id,
+                    is_active=True,
+                ),
+            ]
+        )
+
+    url = f"/api/campaigns/{campaign.id}/spectators"
+    expected_user_ids = [str(spectator.id)]
+    with TestClient(app) as client:
+        for username in ("owner", "listspectatorplayer", "listspectator"):
+            response = client.get(url, headers=login(client, username))
+            assert response.status_code == 200
+            assert [item["user_id"] for item in response.json()] == expected_user_ids
+            assert all(item["is_active"] is True for item in response.json())
+
+        assert client.get(
+            url,
+            headers=login(client, "listotherspectator"),
+        ).status_code == 403
+        assert client.get(
+            url,
+            headers=login(client, "listspectatoroutsider"),
+        ).status_code == 403
+        assert client.get(
+            f"/api/campaigns/{uuid4()}/spectators",
+            headers=login(client, "owner"),
+        ).status_code == 404
+        assert client.get(
+            "/api/campaigns/not-a-uuid/spectators",
+            headers=login(client, "owner"),
+        ).status_code == 422

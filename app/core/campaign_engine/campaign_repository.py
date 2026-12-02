@@ -76,6 +76,17 @@ class CampaignRepository:
         )
         return spectator_id is not None
 
+    def list_active_spectators(self, campaign_id: UUID) -> list[CampaignSpectator]:
+        statement = (
+            select(CampaignSpectator)
+            .where(
+                CampaignSpectator.campaign_id == campaign_id,
+                CampaignSpectator.is_active.is_(True),
+            )
+            .order_by(CampaignSpectator.joined_at, CampaignSpectator.id)
+        )
+        return list(self.session.scalars(statement))
+
     def count_all(self) -> int:
         return int(self.session.scalar(select(func.count()).select_from(Campaign)) or 0)
 

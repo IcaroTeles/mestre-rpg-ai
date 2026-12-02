@@ -201,3 +201,14 @@ A aplicacao utiliza FastAPI com lifespan, configuracao centralizada, cliente Oll
 - **AUD-2.7-N2:** a exposicao HTTP completa dos servicos de espectadores permanece como limitacao de escopo e requisito futuro da etapa de API.
 - **AUD-2.7-N3:** o status “aguarda revisao tecnica” da Microetapa 2.7.8 e historico, referente ao estado daquele momento, e nao representa o estado atual.
 - As melhorias opcionais das auditorias 2.7.5, 2.7.6 e 2.7.7 nao constituem defeitos confirmados. A validacao da suite completa permanece como evidencia historica: 201 aprovados, 0 reprovados, 0 ignorados e 314 warnings; os testes nao foram reexecutados durante a auditoria final.
+
+## Microetapa 2.8 - API HTTP de espectadores
+
+- O Owner cria convite de espectador por `POST /api/campaigns/{campaign_id}/spectator-invites`; o destinatario autenticado aceita por `POST /api/campaigns/{campaign_id}/spectator-invites/accept`.
+- Convites de espectador sao revogados pela rota generica existente `DELETE /api/campaigns/{campaign_id}/invites/{invite_id}`. A listagem de espectadores ativos e feita por `GET /api/campaigns/{campaign_id}/spectators`, filtrada pelo identificador da campanha e por vinculo ativo.
+- Autenticacao e autorizacao seguem os guards existentes; mutacoes requerem CSRF. A listagem admite Owner, Player e Spectator autorizados. Os endpoints reutilizam os servicos existentes, preservando transacoes e auditoria.
+- Arquivos de implementacao alterados: `campaigns.py`, `campaign_repository.py`, `campaign_service.py` e `test_campaign_participants.py`.
+- Validacao registrada: 55 aprovados, 0 reprovados e 112 warnings; a suite completa nao foi executada. Revisao tecnica final **APROVADA**, sem defeitos confirmados; tres testes direcionados passaram.
+- Melhorias opcionais de cobertura: testar explicitamente Player e Spectator tentando criar convite e usuario anonimo tentando listar espectadores.
+- A revogacao de vinculo Spectator ativo permanece sem endpoint HTTP e fora do escopo desta microetapa.
+- A validacao registrada nao declara suporte a PostgreSQL ou MySQL.
