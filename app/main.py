@@ -15,6 +15,7 @@ from app.core.ai_engine.ollama_client import OllamaClient
 from app.core.database import DatabaseManager
 from app.api.routes.auth import router as auth_router
 from app.api.routes.campaigns import router as campaigns_router
+from app.api.routes.characters import router as characters_router
 from app.api.routes.invites import router as invites_router
 from app.api.routes.sessions import router as sessions_router
 
@@ -64,6 +65,7 @@ app.state.settings = settings
 app.include_router(auth_router)
 app.include_router(invites_router)
 app.include_router(campaigns_router)
+app.include_router(characters_router)
 app.include_router(sessions_router)
 
 frontend_dir = Path(__file__).resolve().parent / "frontend"

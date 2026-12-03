@@ -715,3 +715,12 @@
 - `DiceRoller` abstrai a fonte aleatoria: usa `SystemRandom` por padrao, permite fonte controlada injetada e valida tamanho e resultado do dado. Nenhum resultado fornecido pela IA e aceito como oficial.
 - A microetapa nao adiciona modelos, migracoes, persistencia, combate, iniciativa, endpoints ou dependencias de provedores.
 - `tests/test_rules_engine.py`: **72 aprovados, 0 reprovados**. Diagnosticos Pylance: nenhum problema nos arquivos criados.
+
+### Microetapa 3.2.2 - Perfil mecanico de personagem
+
+- Criado `CampaignCharacter` com identidade de campanha/Player, nome, nivel, seis atributos e timestamps. CA, pontos de vida, sessao, inventario, combate e transferencia permanecem fora do escopo.
+- A migration `a93e7cb1d642` segue `d2e8a61b4c90` e cria FKs `RESTRICT`, unicidade por Player/campanha e constraints para nome, nivel e atributos. O downgrade recusa remover perfis existentes.
+- `CharacterService` aplica o limite de quatro perfis, revalida conta e vinculo ativo dentro das transacoes de escrita e preserva o proprietario quando o Player fica inativo. Rotas permitem leitura a Owner/Player/Spectator ativos e escrita apenas ao Player proprietario.
+- `tests/test_campaign_characters.py`: 7 aprovados, incluindo autorizacao, isolamento, constraints, concorrencia do limite e upgrade/downgrade em SQLite temporario.
+- Testes de regressao de campanhas/autorizacao: 55 aprovados. Suite completa: **284 aprovados, 0 reprovados**.
+- Diagnosticos Pylance nos arquivos Python alterados: nenhum problema. A suite registrou 336 warnings, incluindo avisos de reflexao SQLite, deprecacao Starlette/httpx e adaptador datetime do sqlite3.

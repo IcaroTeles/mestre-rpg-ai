@@ -13,9 +13,12 @@
 - `project_docs/`: contexto permanente da implementacao.
 - `run.py`: ponto de entrada Uvicorn.
 - `app/core/database.py`: engine, sessoes e verificacao SQLAlchemy do SQLite.
-- `app/core/database_models.py`: base Declarative vazia para modelos futuros.
+- `app/core/database_models.py`: modelos SQLAlchemy persistentes.
+- `app/core/character_engine/`: schemas, consultas e regras de negocio de perfis mecanicos de personagens.
+- `app/api/routes/characters.py`: leitura, criacao e edicao autenticadas de personagens por campanha.
 - `alembic.ini` e `migrations/`: configuracao e controle de migracoes.
 - `tests/test_database.py`: testes temporarios de disponibilidade, arquivo e sessoes SQLite.
+- `tests/test_campaign_characters.py`: regras, autorizacao, integridade e round-trip da migration de personagens.
 
 ## Alteracoes da Etapa 1
 

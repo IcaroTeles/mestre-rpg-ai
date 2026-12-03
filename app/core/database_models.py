@@ -437,6 +437,70 @@ class CampaignSpectator(Base):
     )
 
 
+class CampaignCharacter(Base):
+    """Perfil mecanico persistente de um Player em uma campanha."""
+
+    __tablename__ = "campaign_characters"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    campaign_id: Mapped[UUID] = mapped_column(
+        ForeignKey("campaigns.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    player_user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    level: Mapped[int] = mapped_column(Integer, nullable=False)
+    strength: Mapped[int] = mapped_column(Integer, nullable=False)
+    dexterity: Mapped[int] = mapped_column(Integer, nullable=False)
+    constitution: Mapped[int] = mapped_column(Integer, nullable=False)
+    intelligence: Mapped[int] = mapped_column(Integer, nullable=False)
+    wisdom: Mapped[int] = mapped_column(Integer, nullable=False)
+    charisma: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        server_default=func.now(),
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "campaign_id",
+            "player_user_id",
+            name="uq_campaign_characters_campaign_player",
+        ),
+        CheckConstraint(
+            "length(name) >= 1 AND length(name) <= 100",
+            name="ck_campaign_characters_name_length",
+        ),
+        CheckConstraint(
+            "level >= 1 AND level <= 20",
+            name="ck_campaign_characters_level_range",
+        ),
+        CheckConstraint(
+            "strength BETWEEN 1 AND 30 "
+            "AND dexterity BETWEEN 1 AND 30 "
+            "AND constitution BETWEEN 1 AND 30 "
+            "AND intelligence BETWEEN 1 AND 30 "
+            "AND wisdom BETWEEN 1 AND 30 "
+            "AND charisma BETWEEN 1 AND 30",
+            name="ck_campaign_characters_ability_scores_range",
+        ),
+        Index("ix_campaign_characters_campaign_id", campaign_id),
+        Index("ix_campaign_characters_player_user_id", player_user_id),
+    )
+
+
 class CampaignAuditEvent(Base):
     """Evento de auditoria ligado a uma campanha e ao autor da operacao."""
 

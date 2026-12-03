@@ -232,3 +232,11 @@ A aplicacao utiliza FastAPI com lifespan, configuracao centralizada, cliente Oll
 - `DiceRoller` usa `SystemRandom` por padrao e aceita fonte aleatoria injetada para testes; rejeita tamanhos, tipos e resultados fora dos limites. Resultados do modelo nao sao entrada oficial do contrato.
 - A implementacao e pura em relacao a banco, endpoints e provedores de IA; nao cria personagens, migracoes, combate ou iniciativa.
 - Testes direcionados: 72 aprovados, incluindo validacao de entradas e rolagem controlada.
+
+### Microetapa 3.2.2 - Perfil mecanico de personagem
+
+- `CampaignCharacter` persiste um perfil por Player/campanha, com nivel, seis atributos e timestamps; nao inclui CA, pontos de vida, sessao, inventario ou combate.
+- Nivel e atributos sao inteiros protegidos por constraints no banco. Uma campanha aceita no maximo quatro perfis, e cada Player pode possuir somente um perfil por campanha.
+- A identidade do proprietario vem da sessao autenticada. Criacao e edicao revalidam a conta e o vinculo ativo de Player dentro da transacao; leitura permite Owner, Player e Spectator ativos, sem privilegio implicito para ADM.
+- As FKs usam `RESTRICT`; o downgrade recusa remover a tabela enquanto houver perfis. Desativacao ou saida do Player nao transfere nem apaga o perfil.
+- API em `/api/campaigns/{campaign_id}/characters`; perfis pertencem a campanha e nao sao associados a sessoes.
