@@ -212,3 +212,23 @@ A aplicacao utiliza FastAPI com lifespan, configuracao centralizada, cliente Oll
 - Melhorias opcionais de cobertura: testar explicitamente Player e Spectator tentando criar convite e usuario anonimo tentando listar espectadores.
 - A revogacao de vinculo Spectator ativo permanece sem endpoint HTTP e fora do escopo desta microetapa.
 - A validacao registrada nao declara suporte a PostgreSQL ou MySQL.
+
+## Etapa 3.1 - Arquitetura modular de IA e interacao narrativa
+
+- **Status:** CONCLUIDA. Validacao final registrada: 289 testes aprovados e 0 reprovados.
+- A arquitetura modular permite selecionar Gemini ou Ollama por configuracao; a interacao narrativa usa o orquestrador independente de provedor.
+- O endpoint `POST /api/campaigns/{campaign_id}/sessions/{session_id}/interactions` esta implementado. A IA produz narrativa; o backend permanece autoridade sobre mecanicas e estado.
+- Ollama com `gemma3:12b` e o provedor alternativo de desenvolvimento. Gemini esta integrado; sua validacao operacional esta temporariamente suspensa apos resposta HTTP 503.
+
+## Etapa 3.2 - Nucleo de Regras do RPG
+
+- **Status:** INICIADA; escopo fundamentado no D&D 5e SRD 5.1 (2014).
+- O nucleo de regras deve ser deterministico, independente de banco e provedores de IA, e manter separado o estado mecanico da narrativa.
+
+### Microetapa 3.2.1 - Contratos e nucleo deterministico
+
+- **Status:** CONCLUIDA.
+- Criado `app/core/rules_engine/` com os seis atributos, calculo validado do modificador de atributo e bonus de proficiencia por nivel.
+- `DiceRoller` usa `SystemRandom` por padrao e aceita fonte aleatoria injetada para testes; rejeita tamanhos, tipos e resultados fora dos limites. Resultados do modelo nao sao entrada oficial do contrato.
+- A implementacao e pura em relacao a banco, endpoints e provedores de IA; nao cria personagens, migracoes, combate ou iniciativa.
+- Testes direcionados: 72 aprovados, incluindo validacao de entradas e rolagem controlada.

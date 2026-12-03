@@ -694,3 +694,24 @@
 - Revisao tecnica final: **APROVADA**, sem defeitos confirmados. Os tres testes direcionados para criacao de convite, aceite e listagem de espectadores passaram.
 - Melhorias opcionais: adicionar testes explicitos para Player e Spectator tentando criar convite e para usuario anonimo tentando listar espectadores.
 - Nao se declara suporte validado a PostgreSQL ou MySQL.
+
+## Etapa 3.1 - Arquitetura modular de IA e interacao narrativa
+
+- **Status:** CONCLUIDA.
+- A validacao final da etapa registrou **289 testes aprovados e 0 reprovados**.
+- A interacao narrativa HTTP esta implementada em `POST /api/campaigns/{campaign_id}/sessions/{session_id}/interactions` e encaminha a geracao pelo orquestrador independente de provedor.
+- Ollama com `gemma3:12b` permanece como alternativa de desenvolvimento. Gemini esta integrado, mas sua validacao operacional esta temporariamente suspensa apos resposta HTTP 503.
+- A arquitetura mantem a IA responsavel pela narrativa e o backend como autoridade sobre regras mecanicas e estado.
+
+## Etapa 3.2 - Nucleo de Regras do RPG
+
+- **Status:** INICIADA; referencia: D&D 5e SRD 5.1 (2014).
+
+### Microetapa 3.2.1 - Contratos e nucleo deterministico
+
+- **Status:** CONCLUIDA.
+- Criado `app/core/rules_engine/` com `Ability` (`STR`, `DEX`, `CON`, `INT`, `WIS`, `CHA`), `ability_modifier()` e `proficiency_bonus()`.
+- O modificador usa divisao inteira com arredondamento para baixo; os atributos aceitam somente inteiros de 1 a 30. O bonus de proficiencia cobre os niveis 1 a 20 conforme as faixas do SRD.
+- `DiceRoller` abstrai a fonte aleatoria: usa `SystemRandom` por padrao, permite fonte controlada injetada e valida tamanho e resultado do dado. Nenhum resultado fornecido pela IA e aceito como oficial.
+- A microetapa nao adiciona modelos, migracoes, persistencia, combate, iniciativa, endpoints ou dependencias de provedores.
+- `tests/test_rules_engine.py`: **72 aprovados, 0 reprovados**. Diagnosticos Pylance: nenhum problema nos arquivos criados.
